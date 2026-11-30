@@ -859,6 +859,46 @@ def event_surprise(scheduled, surprise, facts):
         return 0
 
 
+EVENTS_RETRY = 1           # 사건 묶기 답이 사실의 절반도 못 덮으면 이만큼 다시 묻는다
+
+
+def _fact_id(x, fidx):
+    """답 속 사실 id를 fidx 열쇠로. 공백 · 따옴표 · 줄 꼴의 꼬리('id|05|CAT|…')를 떼고 맞춘다. 못 맞추면 None."""
+    if not isinstance(x, str):
+        return None
+    x = x.strip().strip("\"'`[]() ")
+    if x in fidx:
+        return x
+    x = x.split("|")[0].strip()
+    return x if x in fidx else None
+
+
+def _event_groups(out, fidx):
+    """사건 묶기 답 → ([(title, cat, 같은 사실 묶음들, scheduled, surprise)], 쓴 사실 id 집합).
+    {"events":[...]}가 아니어도 받는다: 사건 목록만 온 답, 열쇠 이름이 다른 답({"사건":[...]} 등)."""
+    if isinstance(out, dict):
+        rows = out.get("events")
+        if not isinstance(rows, list):
+            rows = next((v for v in out.values() if isinstance(v, list) and v and isinstance(v[0], dict)), [])
+    else:
+        rows = out if isinstance(out, list) else []
+    groups, used = [], set()
+    for e in rows:
+        if not isinstance(e, dict):
+            continue
+        same_facts = []                                      # 같은 사실 묶음 (예전 꼴 ["id", ...]도 받는다)
+        for g in e.get("facts") or []:
+            g = [_fact_id(x, fidx) for x in (g if isinstance(g, list) else [g])]
+            g = list(dict.fromkeys(x for x in g if x and x not in used))
+            if g:
+                used.update(g)
+                same_facts.append(g)
+        if same_facts:
+            groups.append((str(e.get("title") or "")[:120], e.get("cat") if e.get("cat") in CATEGORIES else "OTHER",
+                           same_facts, e.get("scheduled") is True, e.get("surprise")))
+    return groups, used
+
+
 def build_events(arts, stats, same=None):
     """arts: [{id, no, url, title, publishedAt, facts}] → 사건 목록.
     확인 수(sourceCount)는 언론사 수가 아니라 독립 출처 수다 (source_ids). 숫자 일치도 독립 출처 두 곳 이상이어야 한다."""
@@ -875,18 +915,18 @@ def build_events(arts, stats, same=None):
             lines.append(f"{fid}|{a['no']:02d}|{f['cat']}|{f['what']}" + (f" ({nums})" if nums else ""))
     if not lines:
         return []
-    out = llm.generate_json(EVENTS_PROMPT.format(cats=CAT_TEXT, lines="\n".join(lines)), max_out=32768)
-    groups, used = [], set()
-    for e in (out or {}).get("events", []) if isinstance(out, dict) else []:
-        same_facts = []                                      # 같은 사실 묶음 (예전 꼴 ["id", ...]도 받는다)
-        for g in e.get("facts") or []:
-            g = [x for x in (g if isinstance(g, list) else [g]) if isinstance(x, str) and x in fidx and x not in used]
-            if g:
-                used.update(g)
-                same_facts.append(g)
-        if same_facts:
-            groups.append((str(e.get("title") or "")[:120], e.get("cat") if e.get("cat") in CATEGORIES else "OTHER",
-                           same_facts, e.get("scheduled") is True, e.get("surprise")))
+    prompt = EVENTS_PROMPT.format(cats=CAT_TEXT, lines="\n".join(lines))
+    groups, used = _event_groups(llm.generate_json(prompt, max_out=32768), fidx)
+    for _ in range(EVENTS_RETRY):                            # 11-30 07:00: 답을 하나도 못 써서 사실이 모두 혼자 사건이 됐다
+        if len(used) * 2 >= len(fidx):
+            break
+        stats["eventsRetried"] = stats.get("eventsRetried", 0) + 1
+        g2, u2 = _event_groups(llm.generate_json(prompt, max_out=32768), fidx)
+        if len(u2) > len(used):
+            groups, used = g2, u2
+    stats["eventFacts"], stats["eventFactsCovered"] = len(fidx), len(used)
+    if len(used) * 2 < len(fidx):
+        log(f"   경고: 사건 묶기 답이 사실 {len(fidx)}개 중 {len(used)}개만 덮었습니다 (다시 물은 뒤). 나머지는 혼자 한 사건이 됩니다")
     for fid in fidx:                                         # 모델이 빠뜨린 사실은 혼자 한 사건
         if fid not in used:
             groups.append((fidx[fid][1]["what"][:120], fidx[fid][1]["cat"], [[fid]], False, 0))
@@ -1077,7 +1117,9 @@ def main():
             "createdAt": now, "since": since, "articles": len(arts), "events": events,
             "edition": now.astimezone(KST).strftime("%Y-%m-%d %H시"),
         })
-        log(f"⑤ 사건: 기사 {len(arts)}건에서 사건 {stats.get('events', 0)}개, 두 곳 이상 {stats.get('multiEvents', 0)}개{tok_since(t5)}")
+        log(f"⑤ 사건: 기사 {len(arts)}건에서 사건 {stats.get('events', 0)}개, 두 곳 이상 {stats.get('multiEvents', 0)}개 "
+            f"(모델 답에 든 사실 {stats.get('eventFactsCovered', 0)} / 전체 {stats.get('eventFacts', 0)}"
+            + (f", 다시 물음 {stats['eventsRetried']}번" if stats.get("eventsRetried") else "") + f"){tok_since(t5)}")
         if blog_db is not None:
             try:
                 posts = links_mod.recent_posts(db, blog_db, now)        # 28절 R37: 지난 36시간 글
