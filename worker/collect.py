@@ -27,6 +27,7 @@ from difflib import SequenceMatcher
 import links as links_mod
 import llm
 import names
+from names import famous_plain
 import net
 
 KST = timezone(timedelta(hours=9))
@@ -84,6 +85,7 @@ PICK_PROMPT = """아래는 국내 언론사 기사 제목 목록입니다. 한 �
 사진 · 영상 안내, 칼럼 · 사설 · 기자수첩, 종목 추천 나열, 광고성 기사. 애매하면 빼세요.
 
 고른 기사마다 event에 그 기사가 다루는 사건 이름을 붙이세요 (명사구 3 ~ 8단어, 회사 · 기관 이름이 있으면 넣기).
+누구나 아는 인물(트럼프 · 이재명 · 시진핑 · 푸틴 · 젠슨 황 · 일론 머스크 등)은 이름만 쓰고 직위 · 직함을 붙이지 마세요(예: '트럼프 관세 예고').
 다른 언론사가 같은 사건을 썼으면 반드시 똑같은 event 이름을 쓰세요.
 cat은 다음 분류 코드 중 하나: {cats}
 
@@ -127,6 +129,9 @@ FACTS_PROMPT = """아래 기사들에서 사실만 뽑으세요. 결과는 내�
 - what · who에 한국 사람 이름은 대통령 · 국무총리 · 장관 · 국회의장 · 여야 당대표 · 한국은행 총재 · 금융위원장 · 금융감독원장 ·
   공정거래위원장 · 국세청장 · 그룹 회장만 씁니다. 그 밖의 사람은 이름 없이 '현대모비스 기획팀 부장'처럼 소속 · 직함으로 씁니다.
   외국 사람은 '엔비디아 젠슨 황 CEO'처럼 소속 · 이름 · 직함을 함께 씁니다. (quote.speaker와 people에는 이름을 그대로 적으세요.)
+  단, 누구나 아는 인물(국가 정상 · 세계적 기업 창업자 · CEO: 트럼프 · 이재명 · 시진핑 · 푸틴 · 김정은 · 젠슨 황 · 일론 머스크 등)은
+  what · who · quote.speaker에 이름만 쓰고 직위 · 직함을 붙이지 않습니다. 예: '도널드 트럼프가' (O) / '도널드 트럼프 미국 대통령이' (X).
+  자리 자체가 소식이면(취임 · 사임 · 복귀) 직함을 그대로 두고, 지금 자리가 아니면 '트럼프 전 대통령'처럼 씁니다.
 - people은 그 사실에 관련된, 기사에 이름이 적힌 사람 전부입니다(what에 이름을 쓰지 않았어도 넣으세요). name은 기사에 적힌 이름 그대로(성만 있으면 빈 값으로 넣지 말고 빼세요),
   org는 소속 회사 · 기관, title은 직함, foreign은 외국 사람이면 true. 사람이 없으면 빈 배열.
 - 숫자는 기사에 적힌 값 그대로(단위 포함). 계산하거나 반올림하지 마세요.
@@ -268,7 +273,7 @@ def _pick_rows(chunk, out):
             c = chunk[int(row["i"])]
         except (KeyError, ValueError, TypeError, IndexError):
             continue
-        kept.append(dict(c, event=str(row.get("event") or c["title"])[:80],
+        kept.append(dict(c, event=names.famous_plain(str(row.get("event") or c["title"])[:80]),   # 36절 R53
                          cat=row.get("cat") if row.get("cat") in CATEGORIES else "OTHER"))
     return kept
 
@@ -932,6 +937,7 @@ def build_events(arts, stats, same=None):
             groups.append((fidx[fid][1]["what"][:120], fidx[fid][1]["cat"], [[fid]], False, 0))
     events = []
     for title, cat, same_facts, scheduled, surprise in groups:
+        title = famous_plain(title)                          # 36절 R53: 사건 제목도 이름만
         ids = [x for g in same_facts for x in g]
         outlets = sorted({fidx[x][0]["no"] for x in ids})
         art_list = list({fidx[x][0]["id"]: fidx[x][0] for x in ids}.values())
@@ -953,7 +959,7 @@ def build_events(arts, stats, same=None):
         for x in ids:
             a = fidx[x][0]
             sources[a["id"]] = {"no": a["no"], "url": a["url"], "title": a["title"], "publishedAt": a.get("publishedAt")}
-        names = Counter(a.get("event") for a in art_list if a.get("event"))
+        names = Counter(famous_plain(a["event"]) for a in art_list if a.get("event"))   # 36절 R53: 12-02 전 기사 이름도
         fact_rows = []
         for k, g in enumerate(same_facts):               # 같은 사실 묶음마다 실은 곳(독립 출처) 수
             n_src = len({src[fidx[x][0]["id"]] for x in g})
@@ -1022,7 +1028,8 @@ def main():
         prev = []
         for d in db.collection("eventnames").where(
                 filter=FieldFilter("createdAt", ">=", now - timedelta(hours=CARRY_HOURS))).stream():
-            prev += [tuple(x) for x in d.to_dict().get("names", []) if isinstance(x, list) and len(x) == 2]
+            prev += [(names.famous_plain(x[0]), x[1]) for x in d.to_dict().get("names", [])   # 36절 R53: 12-02 전 이름도
+                     if isinstance(x, list) and len(x) == 2]
         kept = merge_events(pick(cands, stats), stats, prev)
         pairs = {}
         for c in kept:

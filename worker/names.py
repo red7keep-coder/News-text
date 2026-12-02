@@ -19,6 +19,68 @@ TITLE_WORD = re.compile(r"(대표|사장|부사장|회장|부회장|의장|이�
                         r"|장관|차관|위원장|위원|의원|총재|부총재|교수|연구원|애널리스트|CEO|CFO|CTO|COO)")
 
 
+# ---------- 누구나 아는 인물은 이름만 (36절 R53 ~ R55, 사용자 12-02) ----------
+# 명단 · 규칙은 블로그 안전망 experiments/famous_names.py (alphascope 38a07c8b)와 같게 둔다. 바꾸면 블로그에 알린다 (R55).
+# 이름 꼴(띄어쓰기 있고 없고 · 표기 흔들림). 긴 꼴을 먼저 — `도널드 트럼프`가 `트럼프`보다 먼저 잡히게.
+FAMOUS = [
+    r"도[널날]드\s?트럼프", r"트럼프",
+    r"일론\s?머스크", r"머스크",
+    r"젠슨\s?황",
+    r"이재명", r"김정은", r"시진핑",
+    r"블라디미르\s?푸틴", r"푸틴",
+    r"볼로디미르\s?젤렌스키", r"젤렌스키",
+    r"팀\s?쿡", r"마크\s?저커버그", r"저커버그", r"샘\s?올트먼", r"워런\s?버핏",
+]
+FAMOUS_NAME = "(?:" + "|".join(FAMOUS) + ")"
+_FAMOUS_FULL = re.compile(FAMOUS_NAME)
+# 직함 앞에 붙는 나라 · 회사 이름(없어도 됨)
+_WHERE = (r"(?:미국|미|美|러시아|러|中|중국|북한|北|우크라이나|한국|韓|엔비디아|테슬라|스페이스X|xAI|애플|메타|오픈AI|"
+          r"버크셔\s?해서웨이|버크셔|더불어민주당|노동당)")
+_CORE = (r"(?:대통령\s?당선인|대통령|국가주석|주석|국무위원장|총비서|위원장|"
+         r"최고경영자\s?\(CEO\)|최고경영자|CEO|공동\s?창업자|창업자|회장|대표)")
+_TITLE = rf"(?:{_WHERE}\s?)?{_CORE}"
+_TITLES = rf"{_TITLE}(?:\s?(?:겸|·|,)\s?{_TITLE})*"   # `국무위원장 겸 총비서`
+# 조사 — (받침 있는 이름, 받침 없는 이름). 긴 것 먼저.
+_PARTICLES = [("이라고", "라고"), ("이라며", "라며"), ("이었", "였"), ("으로", "로"), ("이며", "며"), ("이나", "나"),
+              ("이자", "자"), ("이다", "다"), ("이", "가"), ("은", "는"), ("을", "를"), ("과", "와")]
+_P_RE = "(?:" + "|".join(sorted({p for pair in _PARTICLES for p in pair}, key=len, reverse=True)) + ")"
+_P_KEY = {p: i for i, pair in enumerate(_PARTICLES) for p in pair}
+_PAREN_AFTER = re.compile(rf"({FAMOUS_NAME})\s?\(\s?{_TITLES}\s?\)")                 # 트럼프(미국 대통령)
+_KEEP = r"(?:의|에게|에|도|만|께서|부터|까지|처럼|보다|조차|마저)"
+# R54 ①: 직함 자체가 소식이면 그대로 — 바로 뒤 몇 글자 안에 `복귀 · 취임 …`
+_ROLE_NEWS = r"(?![^.,\n]{0,8}?(?:복귀|승계|사임|취임|선임|해임|교체|퇴임|퇴진|자리|직에|직을|후보|임기|재선|당선|선출|연임|권한))"
+# R54 ②: `트럼프 전 대통령`은 그대로
+# 글의 강조 표시(** · ==)가 직함과 조사 사이에 끼어도 조사를 맞춘다 ('**트럼프 미국 대통령**이' → '**트럼프**가')
+_AFTER = re.compile(rf"({FAMOUS_NAME})\s(?!전\s){_TITLES}{_ROLE_NEWS}(\*\*|==)?({_P_RE})?(?={_KEEP}?(?:[^가-힣]|$))")   # 트럼프 미국 대통령이
+# 이름 앞 직함은 나라 · 회사 이름이 붙은 꼴만 — 다른 사람 직함을 지우지 않게
+_BEFORE = re.compile(rf"(?<![가-힣])(?<!전\s){_WHERE}\s?{_CORE}\s({FAMOUS_NAME})")   # 미국 대통령 트럼프
+
+
+def _famous_particle(name, p):
+    if not p:
+        return ""
+    pair = _PARTICLES[_P_KEY[p]]
+    ch = name.strip()[-1]
+    b = (ord(ch) - 0xAC00) % 28 if "가" <= ch <= "힣" else 0
+    if pair == ("으로", "로"):
+        return "으로" if b and b != 8 else "로"
+    return pair[0] if b else pair[1]
+
+
+def is_famous(name):
+    """누구나 아는 인물인가 (명단의 이름 꼴 그대로)."""
+    return bool(name) and bool(_FAMOUS_FULL.fullmatch(name.strip()))
+
+
+def famous_plain(text):
+    """글에서 누구나 아는 인물의 직위 · 직함을 뺀다 (R53). 문자열이 아니면 그대로."""
+    if not isinstance(text, str) or not text:
+        return text
+    t = _PAREN_AFTER.sub(lambda m: m.group(1), text)
+    t = _BEFORE.sub(lambda m: m.group(1), t)
+    return _AFTER.sub(lambda m: m.group(1) + (m.group(2) or "") + _famous_particle(m.group(1), m.group(3)), t)
+
+
 def people(facts):
     """사실들에 나오는 사람 [{name, org, title, foreign}]. ④ people 칸(11-25부터)과 발언자를 합친다 (이름마다 하나)."""
     out = {}
@@ -44,7 +106,8 @@ def is_vip(p):
 
 def is_hidden(p):
     """이름을 쓰면 안 되는 한국 사람인가 (한글 이름, 띄어쓰기 빼고 2 ~ 4자, 세 부류가 아님)."""
-    return not p["foreign"] and bool(KO_NAME.fullmatch(p["name"].replace(" ", ""))) and not is_vip(p)
+    return (not p["foreign"] and bool(KO_NAME.fullmatch(p["name"].replace(" ", ""))) and not is_vip(p)
+            and not is_famous(p["name"]))                    # 김정은 등 누구나 아는 인물은 이름을 쓴다 (R53)
 
 
 def role(p):
@@ -114,7 +177,7 @@ def _drop_name(text, name, who):
 
 def _full_foreign(text, p):
     """외국 사람을 처음 쓴 곳에 소속 · 직함을 붙인다 ('젠슨 황은' → '엔비디아 젠슨 황 CEO는')."""
-    if p["name"] not in text:
+    if p["name"] not in text or is_famous(p["name"]):       # 누구나 아는 인물은 이름만 (R53)
         return text
     full = p["name"]
     i = text.index(p["name"])
@@ -139,13 +202,16 @@ def scrub_text(text, ppl):
                 return None
         elif p["foreign"]:
             text = _full_foreign(text, p)
-    return text
+    return famous_plain(text)
 
 
 def scrub_quote(q, ppl):
     """발언자 칸: 이름을 쓰면 안 되는 사람은 이름 대신 소속 직함(직함 칸은 비움). 소속 · 직함을 모르면 발언을 뺀다(None)."""
     if not q or not q.get("speaker"):
         return q
+    sp = famous_plain(q["speaker"].strip())
+    if is_famous(sp):                                       # 누구나 아는 인물: 발언자 칸도 이름만 (R53)
+        return dict(q, speaker=sp, title="")
     p = next((x for x in ppl if x["name"] == q["speaker"].strip()), None)
     if p is None or not is_hidden(p):
         if p and p["foreign"] and p["org"] and p["org"] not in (q.get("title") or ""):
