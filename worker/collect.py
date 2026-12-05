@@ -7,7 +7,7 @@
   ⑤ 사건    지난 36시간의 사실을 사건으로 묶고(같은 사실끼리도 묶음), 몇 곳이 썼는지 · 숫자가 두 곳 이상에서 맞는지 센다 (Gemini lite)
 
 저장(Firestore, 비공개): articles · eventsets · runs · outlet_state · eventnames, outlets.feed
-블로그 저장소(BLOG_PROJECT, 블로그가 읽기만): headlines — 고르기를 통과한 제목 묶음(본문 없음, 문서당 1,500건). 30일 지나면 지운다
+블로그 저장소(BLOG_PROJECT, 블로그가 읽기만): headlines — 고르기를 통과한 제목 묶음(본문 없음, 문서당 1,500건 · 제목마다 대상별 방향 dirs — 38절, 중립은 싣지 않음). 30일 지나면 지운다
   facts — 정기 · 가벼운 회차 ⑤의 사건별 사실(언론사 · 주소 · 제목 없음, 문서당 900KB, 15절). 30일 지나면 지운다
 가벼운 회차(LIGHT=1, 평일 10:20 · 13:20 예약 → 블로그 12:20 · 15:20 받기 전에 끝남): ① 목록 · ② 고르기 · headlines, 그리고 31절 R39대로
   제목으로 이미 2곳 이상이 다룬 사건만 LIGHT_FETCH건 ③ 받기 · ④ 사실 · ⑤ 사건 → facts (글쓰기 없음).
@@ -39,6 +39,9 @@ SEEN_CAP = 5000            # 언론사마다 기억할 '이미 본 기사' 수
 TITLE_CHUNK = 1500         # 고르기 한 번에 넣을 제목 수
 PICK_EMPTY_MIN = 100       # 제목이 이만큼 넘는데 하나도 안 고르면 답이 잘못된 것으로 보고 다시 묻는다
 PICK_EMPTY_RETRY = 1
+PICK_MAX_OUT = 65536       # 38절: 남긴 제목마다 방향이 붙어 답이 길어져 여유로 올림 (12-04 저녁 ② 출력 32,960은 고르기 3번 + 합치기의 합, 답 하나는 1만 안팎)
+DIRS = ("up", "down", "mixed", "neutral")
+DIR_SIGN = {"+": "up", "-": "down", "~": "mixed", "−": "down", "±": "mixed"}   # 39절 R62 (− · ±는 모델이 잘못 쓴 꼴도 받음)
 HEADLINES_PER_DOC = 1500   # headlines 문서 하나에 담을 제목 수 (Firestore 문서 1MB 한도, 블로그 읽기 수를 줄이려고 몰아 담음)
 HEADLINES_DAYS = 30        # 이보다 오래된 headlines 문서는 지운다
 FACTS_DOC_BYTES = 900_000  # facts 문서 하나 크기 (Firestore 1MB 한도에 여유를 둠)
@@ -90,11 +93,30 @@ PICK_PROMPT = """아래는 국내 언론사 기사 제목 목록입니다. 한 �
 다른 언론사가 같은 사건을 썼으면 반드시 똑같은 event 이름을 쓰세요.
 cat은 다음 분류 코드 중 하나: {cats}
 
-JSON만 답하세요: {{"keep":[{{"i":번호,"event":"사건 이름","cat":"코드"}}]}}
+{dirs_rule}JSON만 답하세요: {{"keep":[{{"i":번호,"event":"사건 이름","cat":"코드"{dirs_json}}}]}}
 
 목록:
 {lines}
 """
+
+# 38 · 39절 대상별 방향 (R61 중립은 적지 않고 R62 짧은 꼴 — 출력을 줄여 고르기 답이 잘리지 않게)
+DIRS_RULE = """고른 기사마다 d에 대상별 방향을 짧은 꼴로 다세요. 꼴: "대상+,대상-,대상~" — 대상 사이는 쉼표, 대상 이름 끝 한 글자가 방향
+(+ 오를 이유 · - 내릴 이유 · ~ 두 쪽 이유가 같이). 대상 이름 안의 띄어쓰기는 그대로 둡니다(반도체 업계-).
+중립(이유가 드러나지 않음)은 적지 않습니다. 적을 대상이 없으면 d를 뺍니다.
+① 판정 대상마다 따로 단다. 대상 = 제목에 나온 회사마다 하나(회사 이름 그대로). 회사가 없으면 제목이 가리키는 업종 하나, 업종도 없으면 '시장' 하나.
+② + = 그 대상의 주가가 오를 이유가 제목에 드러남 / - = 내릴 이유가 드러남 / ~ = 같은 대상에 두 쪽 이유가 같이 드러남 / 이유가 드러나지 않으면 적지 않음.
+③ 이유 없이 주가 움직임만 적은 것(강세 · 급등 · 약세 · 보합 · 시가총액 몇 조 돌파)은 적지 않는다. 수급(외국인 · 기관 순매수 · 순매도)은 이유로 본다.
+④ 주가 쪽이 드러나지 않는 회사 소식(인사 · 조직 개편 · 수상 · 순위 발표)은 적지 않는다.
+⑤ 제목에 없는 연결을 만들지 않는다. 제목이 말하지 않은 업종 · 회사로 방향을 넓히지 않는다.
+⑥ 한 제목에 회사가 여럿이고 쪽이 다르면 회사마다 다르게 단다.
+보기: 'TSMC, 美에 132조 추가 투자…삼성 '긴장' SK하이닉스 '기대'' → "삼성전자-,SK하이닉스+"
+      'SK하이닉스, 뉴욕 공장 철회설에 "확정된 바 없어"…ADR 5%대 급락' → "SK하이닉스-"
+      '코스피 2%대 상승… SK하이닉스 시총 1000조 탈환' → d 없음 (적지 않음)
+      'SKC, 자회사 ISC 신임 대표에 이상락 SK하이닉스 부사장 선임' → d 없음 (적지 않음)
+      '젠슨 황 '中 우회 반출' 인정에 반도체 업계 긴장' → "반도체-"
+
+"""
+DIRS_JSON = ',"d":"대상+,대상-"'
 
 MERGE_PROMPT = """아래는 여러 언론사 기사 제목에 붙인 사건 이름 목록입니다. 한 줄 형식: 번호|사건 이름|예시 제목
 제목을 나눠서 따로 이름을 붙였기 때문에, 같은 소식에 다른 이름이 붙어 있을 수 있습니다.
@@ -266,6 +288,23 @@ def _titles_from_pages(items, seen, fresh_after, n, notes):
 
 # ---------- ② 고르기 ----------
 
+def _dirs(raw):
+    """39절 짧은 꼴 "삼성전자-,SK하이닉스+,반도체 업계~" → [{"who", "dir"}] (R63 — 중립은 없음, 없는 대상은 중립).
+    끝 글자가 + - ~ 가 아니거나 이름이 비면 그 대상을 뺀다. 통째로 없거나 깨지면 빈 목록 (고르기는 그대로)."""
+    if isinstance(raw, list):                        # 긴 꼴로 답해도 받는다 (neutral은 버림)
+        raw = ",".join(f"{d.get('who')}{ {'up': '+', 'down': '-', 'mixed': '~'}.get(d.get('dir'), '') }"
+                       for d in raw if isinstance(d, dict) and d.get("who"))
+    out = []
+    for part in (raw if isinstance(raw, str) else "").split(","):
+        part = part.strip()
+        if len(part) < 2 or part[-1] not in DIR_SIGN:
+            continue
+        who = names.famous_plain(part[:-1].strip(" ·"))[:40]
+        if who and all(x["who"] != who for x in out):
+            out.append({"who": who, "dir": DIR_SIGN[part[-1]]})
+    return out[:6]
+
+
 def _pick_rows(chunk, out):
     """고르기 답 → 후보 목록. {"keep":[...]}가 아니라 줄 목록만 와도 받는다."""
     rows = out.get("keep", []) if isinstance(out, dict) else out if isinstance(out, list) else []
@@ -276,7 +315,7 @@ def _pick_rows(chunk, out):
         except (KeyError, ValueError, TypeError, IndexError):
             continue
         kept.append(dict(c, event=names.famous_plain(str(row.get("event") or c["title"])[:80]),   # 36절 R53
-                         cat=row.get("cat") if row.get("cat") in CATEGORIES else "OTHER"))
+                         cat=row.get("cat") if row.get("cat") in CATEGORIES else "OTHER", dirs=_dirs(row.get("d", row.get("dirs")))))
     return kept
 
 
@@ -288,18 +327,30 @@ def pick(cands, stats):
     for s in range(0, len(cands), TITLE_CHUNK):
         chunk = cands[s:s + TITLE_CHUNK]
         lines = "\n".join(f"{k}|{c['no']:02d}|{c['title']}" for k, c in enumerate(chunk))
-        prompt = PICK_PROMPT.format(cats=CAT_TEXT, lines=lines)
-        got = _pick_rows(chunk, llm.generate_json(prompt, max_out=32768))
+        prompt = PICK_PROMPT.format(cats=CAT_TEXT, lines=lines, dirs_rule=DIRS_RULE, dirs_json=DIRS_JSON)
+        try:
+            got = _pick_rows(chunk, llm.generate_json(prompt, max_out=PICK_MAX_OUT))
+        except llm.LLMError as e:                      # 38절 개선안 ③: dirs 때문에 고르기가 실패하지 않게 — dirs 없이 한 번 더
+            log(f"   대상별 방향 빠짐(답 깨짐: {e}) → 방향 없이 다시 묻습니다")
+            stats["pickNoDirs"] = stats.get("pickNoDirs", 0) + 1
+            prompt = PICK_PROMPT.format(cats=CAT_TEXT, lines=lines, dirs_rule="", dirs_json="")
+            got = _pick_rows(chunk, llm.generate_json(prompt, max_out=PICK_MAX_OUT))
         for _ in range(PICK_EMPTY_RETRY):
             if got or len(chunk) < PICK_EMPTY_MIN:
                 break
             stats["pickRetried"] = stats.get("pickRetried", 0) + 1
-            got = _pick_rows(chunk, llm.generate_json(prompt, max_out=32768))
+            if '"d":' in prompt:                       # 39절 R64: 빈 답(PICK_EMPTY)도 방향 없는 예전 프롬프트로 다시 묻는다
+                log(f"   대상별 방향 빠짐(답 비어 있음) → 방향 없이 다시 묻습니다")
+                stats["pickNoDirs"] = stats.get("pickNoDirs", 0) + 1
+                prompt = PICK_PROMPT.format(cats=CAT_TEXT, lines=lines, dirs_rule="", dirs_json="")
+            got = _pick_rows(chunk, llm.generate_json(prompt, max_out=PICK_MAX_OUT))
         if not got and len(chunk) >= PICK_EMPTY_MIN:
             stats["pickEmpty"] = stats.get("pickEmpty", 0) + 1
             log(f"   경고: 고르기 답이 비었습니다 (제목 {len(chunk):,}건, 다시 물은 뒤에도 0건)")
         kept += got
     stats["kept"] = len(kept)
+    stats["dirsTitles"] = sum(1 for c in kept if c.get("dirs"))              # 38절 Q35 확인용
+    stats["dirsCount"] = dict(Counter(d["dir"] for c in kept for d in c.get("dirs", [])))
     return kept
 
 
@@ -432,7 +483,7 @@ def headline_items(kept, names, now, stocks=None, stats=None):
                 st.setdefault(s["name"], s)
         out.append({"title": html.unescape(c["title"]), "outlet": names.get(c["no"], ""), "url": c["url"],
                     "publishedAt": _kst_iso(datetime.fromtimestamp(c["ts"], timezone.utc)) if c.get("ts") else None,
-                    "foundAt": _kst_iso(now), "event": c["event"], "cat": c.get("cat") or "",
+                    "foundAt": _kst_iso(now), "event": c["event"], "cat": c.get("cat") or "", "dirs": c.get("dirs") or [],
                     "stocks": list(st.values())[:5]})
     return out
 
@@ -1051,6 +1102,9 @@ def main():
             f"(앞 실행 이름 이어 씀 {stats.get('eventNamesCarried', 0)}개), 두 곳 이상이 다룬 사건 {multi}개 → 본문 받기 {len(chosen)}건 "
             f"(전망 제목 {stats['outlookTitles']}건 중 따로 더함 {stats['outlookExtra']}건, 이미 사실 뽑은 기사 {stats['skippedDone']}건 뺌)"
             + (f", 고르기 다시 물음 {stats['pickRetried']}번" if stats.get("pickRetried") else "") + tok_since(t2))
+        log(f"   대상별 방향(38절): 제목 {stats['dirsTitles']:,}건 / {len(kept):,}건, "
+            + " · ".join(f"{k} {stats['dirsCount'].get(k, 0)}" for k in DIRS[:3])
+            + (f", 방향 없이 다시 물음 {stats['pickNoDirs']}번" if stats.get("pickNoDirs") else ""))
         sizes = event_sizes(kept, stats)
         if sizes:
             log(sizes)
