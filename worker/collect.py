@@ -27,6 +27,7 @@ from difflib import SequenceMatcher
 import links as links_mod
 import llm
 import names
+import number_style
 from names import famous_plain
 import net
 
@@ -135,6 +136,7 @@ FACTS_PROMPT = """아래 기사들에서 사실만 뽑으세요. 결과는 내�
 - people은 그 사실에 관련된, 기사에 이름이 적힌 사람 전부입니다(what에 이름을 쓰지 않았어도 넣으세요). name은 기사에 적힌 이름 그대로(성만 있으면 빈 값으로 넣지 말고 빼세요),
   org는 소속 회사 · 기관, title은 직함, foreign은 외국 사람이면 true. 사람이 없으면 빈 배열.
 - 숫자는 기사에 적힌 값 그대로(단위 포함). 계산하거나 반올림하지 마세요.
+- what · who {count_rule}
 - when은 기사에 적힌 만큼만 씁니다. 연월만 있으면 YYYY-MM, 연도만 있으면 YYYY. 없는 월 · 일을 01로 채우지 마세요.
 - 숫자가 알맹이인 사실은 what에 숫자를 넣으세요. "자산총계 · 실적이 공개되었다"처럼 무엇이 나왔다는 말만 있는 문장은 쓰지 마세요.
 - 기사 하나에 사실 1 ~ 8개. 사실이 없는 기사(칼럼 · 목록 기사 등)는 facts를 빈 배열로.
@@ -490,7 +492,8 @@ def blog_event(ev, post=""):
         what = names.scrub_text(f["what"], ppl)
         if not what:                                    # 이름을 직함으로 못 바꾼 줄은 넘기지 않는다
             continue
-        facts.append({"what": what, "who": names.scrub_text(f["who"], ppl) or "", "when": f["when"],
+        what = number_style.fix(what)[0]                # 숫자 표기 (2026-12-05): 사실 줄도 '3번' · '2곳' 꼴로
+        facts.append({"what": what, "who": number_style.fix(names.scrub_text(f["who"], ppl) or "")[0], "when": f["when"],
                       "numbers": [{k: n[k] for k in ("name", "value", "unit", "kind")} for n in f["numbers"]],
                       "quote": _blog_quote(names.scrub_quote(f.get("quote"), ppl)), "stocks": f["stocks"], "sector": f["sector"],
                       "cat": f["cat"], "direction": f["direction"], "stage": f["stage"], "origin": f["origin"],
@@ -784,7 +787,7 @@ def extract_facts(chosen, texts, stats):
             when = datetime.fromtimestamp(c["ts"], KST).strftime("%Y-%m-%d %H:%M") if c["ts"] else "모름"
             parts.append(f"=== id: {c['id']} | 언론사 {c['no']:02d} | 게시 {when} ===\n제목: {c['title']}\n{texts[c['id']]}")
         try:
-            out = llm.generate_json(FACTS_PROMPT.format(cats=CAT_TEXT, articles="\n\n".join(parts)), max_out=16384)
+            out = llm.generate_json(FACTS_PROMPT.format(cats=CAT_TEXT, count_rule=number_style.RULE_KO[2:], articles="\n\n".join(parts)), max_out=16384)
         except llm.LLMError:
             stats["factBatchesFailed"] += 1
             continue

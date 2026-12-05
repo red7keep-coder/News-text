@@ -28,6 +28,7 @@ from difflib import SequenceMatcher
 import links
 import llm
 import names
+import number_style
 
 KST = timezone(timedelta(hours=9))
 WRITE_MODELS = [m.strip() for m in (os.environ.get("GEMINI_WRITE_MODELS") or "gemini-4-hydrogen,gemini-3.6-flash").split(",")
@@ -84,6 +85,7 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
 - 제목: 헤드라인체. 명사형으로 끝내고 마침표 없이 {title_max}자 이내.
 - 숫자: '쓸 수 있는 숫자'만 값 그대로 씁니다. 계산 · 반올림 · 환산을 하지 않습니다. 숫자가 없으면 숫자 없이 씁니다.
   1,000 이상은 세 자리마다 쉼표를 넣습니다. 예: 30,063원 · 5,137.89포인트 (연도 · 소수점 뒤는 그대로).
+  {count_rule}
 - 날짜: 재료의 '때'에 적힌 꼴 그대로 씁니다. 이번 달은 '19일'처럼 일만, 올해 다른 달은 '10월 31일', 다른 해만 '2027년 6월 30일'.
   올해 연도와 이번 달은 쓰지 않습니다. 날짜는 처음 한 번, 그리고 날짜가 바뀔 때만 씁니다(19일 … 18일 뉴욕증시는 …).
   같은 날짜를 문장마다 다시 쓰지 않습니다. 같은 날짜는 본문에 두 번까지만 씁니다.
@@ -169,6 +171,8 @@ NAME_NUM = re.compile(
     r"|러셀\s?2000|닛케이\s?225|니케이\s?225|유로스톡스\s?50|CSI\s?300|FTSE\s?100|DAX\s?40|CAC\s?40"
     r"|[A-Za-z][A-Za-z&]*-?\d+[A-Za-z]*")     # G20 · H200 · GPT-5 · S25: 로마자에 붙은 모델 · 제품 이름
 TIME_UNIT = re.compile(r"^\s*(년|월|일|분기|시|분|차|번째|개월|주|회|호)")
+# 수를 세는 말 (2026-12-05 숫자 표기: '세 번' → '3번'). 재료에 같은 숫자가 있으면 재료에 있는 횟수 · 개수로 본다
+COUNT_UNIT = re.compile(r"^\s*(번|곳|개|가지|명|건|차례|배|종목|편|단계|거래일)")
 SHELL = re.compile(r"(공개|발표|공시|집계|제시|보고|소개)\s*(되었|됐|된다|되어)")
 DATE_WORD = re.compile(r"\d+\s*(년|월|일|분기)")
 JOSA = re.compile(r"(으로|에서|까지|부터|보다|이라고|라고|에게|하며|하고|했습니다|됐습니다|입니다|습니다|은|는|이|가|을|를|의|에|로|와|과|도|만)$")
@@ -244,8 +248,8 @@ def tidy_banner(raw):
         lines = [cand] if isinstance(cand, str) else cand if isinstance(cand, list) else []
         lines = [names.famous_plain(plain(str(x))).strip() for x in lines if str(x).strip()][:2]   # 36절 R53
         if lines and not any(re.search(r"[\d%—–]", x) or ADVICE.search(x) or OPINION.search(x) for x in lines):
-            titles.append(lines)
-    keys = [plain(str(k)).strip() for k in (b.get("keys") if isinstance(b.get("keys"), list) else [])
+            titles.append([number_style.fix(x)[0] for x in lines])   # 숫자 표기: 모델이 쓴 숫자 후보를 뺀 뒤에 바꾼다
+    keys = [number_style.fix(plain(str(k)).strip())[0] for k in (b.get("keys") if isinstance(b.get("keys"), list) else [])
             if str(k).strip() and not re.search(r"\d", str(k))]
     return {"titles": titles[:BANNER_TITLES], "keys": keys[:BANNER_KEYS]}
 
@@ -356,7 +360,7 @@ def materials(ev, today=None):
     seen, facts = [], []
     ok_values = {n["value"] for n in ev.get("numbers", []) if n.get("agreed")}
     for f in ev.get("facts", []):
-        w = (f.get("what") or "").strip()
+        w = number_style.fix((f.get("what") or "").strip())[0]   # 숫자 표기 (2026-12-05): 재료도 '3곳' 꼴로
         if not w or shell_fact(f, ok_values) or any(SequenceMatcher(None, w, x).ratio() > 0.8 for x in seen):
             continue
         seen.append(w)
@@ -445,8 +449,8 @@ def num_issues(text, where, ok_set, bad_set, fact_text):
         if v in ok_set:
             continue
         after = text[m.end():m.end() + 4]
-        if TIME_UNIT.match(after) and v in _digits(fact_text):
-            continue                                   # 재료에 있는 날짜 · 분기 · 횟수
+        if (TIME_UNIT.match(after) or COUNT_UNIT.match(after)) and v in _digits(fact_text):
+            continue                                   # 재료에 있는 날짜 · 분기 · 횟수 · 개수
         ctx = text[max(0, m.start() - 8):m.end() + 8].strip()   # 고쳐 쓸 때 어느 자리인지 알게 (11-22)
         if v in bad_set:
             issues.append(f"{where}의 숫자 '{m.group()}'('…{ctx}…')는 한 곳만 쓴 숫자입니다. 빼세요")
@@ -609,7 +613,7 @@ def write_one(ev, today):
     date = f"{today.year}년 {today.month}월 {today.day}일"
     base = dict(title=ev["title"], cat=CAT_KO.get(ev.get("cat"), "그 밖"), date=date, day=today.day,
                 facts=facts, agreed=agreed, single=single, people=people_lines(ev),
-                min_chars=MIN_CHARS, max_chars=MAX_CHARS, title_max=TITLE_MAX)
+                min_chars=MIN_CHARS, max_chars=MAX_CHARS, title_max=TITLE_MAX, count_rule=number_style.RULE_KO[2:])
     post, issues, tries, used = None, [], 0, []
     for tries in range(1, WRITE_TRIES + 1):
         fix = FIX_BLOCK.format(issues="\n".join(f"- {i}" for i in issues), title=post["title"], body=post["body"]) if post else ""
@@ -626,7 +630,7 @@ def write_one(ev, today):
         issues = check(post, ev, ok_set, bad_set, fact_text, today)
         if not issues:
             break
-    fact = {"removed": [], "model": "", "summaryDropped": ""}
+    fact = {"removed": [], "model": "", "summaryDropped": "", "numberStyle": []}
     if post and not issues and post.get("summary"):           # 요약은 고쳐 쓰지 않는다: 걸리면 비우고 블로그가 대체한다 (12절)
         why = summary_issue(post["summary"], ok_set, bad_set, fact_text, today, hidden_names(ev))
         if why:
@@ -647,6 +651,10 @@ def write_one(ev, today):
                           if not (x.startswith("본문이 ") and FACT_MIN_CHARS <= n <= MAX_CHARS)]   # 짧아진 것은 괜찮다
         except llm.LLMError as e:
             issues = [f"사실 확인을 못 했습니다 ({e})"]       # 확인 못 한 글은 블로그에 넘기지 않는다
+    if post and not issues:                                   # 숫자 표기 (2026-12-05): 모든 검사가 끝난 뒤에 한글 수사를 바로잡는다
+        for k in ("title", "summary", "body"):
+            post[k], done = number_style.fix(post.get(k) or "")
+            fact["numberStyle"] += done
     return post, issues, tries, used, fact
 
 
@@ -755,7 +763,8 @@ def main():
                 stats["blog"] += 1
             except Exception as e:                          # 블로그 저장소가 안 돼도 수집기 글은 남는다
                 log(f"   블로그 저장소에 못 씀 ({type(e).__name__})")
-        log(f"⑥ ⑦ {i + 1}편: {status} (시도 {tries}번, 걸린 것 {len(issues)}개, 사실 확인으로 지운 문장 {len(fact['removed'])}개)")
+        log(f"⑥ ⑦ {i + 1}편: {status} (시도 {tries}번, 걸린 것 {len(issues)}개, 사실 확인으로 지운 문장 {len(fact['removed'])}개)"
+            + (f", 숫자 표기 {' · '.join(fact['numberStyle'])}" if fact["numberStyle"] else ""))
     if blog_db is not None:
         try:
             log(f"   블로그 사건별 사실에 글 이어 붙임: 사건 {link_facts(db, blog_db, sets[0].id, es.get('events', []), now)}개")
