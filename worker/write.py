@@ -97,9 +97,9 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
   그 밖의 한국 사람(대표이사 · 임원 · 부장 · 국회의원 · 차관 · 연구원 등)은 이름을 쓰지 않고 '회사 · 기관 부서 직함'으로만 씁니다.
     예: '현대모비스 기획팀 부장은' (O) / '현대모비스 이규석은' (X). 재료에 직함이 없으면 '현대모비스 측은'처럼 씁니다.
   외국 사람은 '회사 · 기관 + 이름 + 직함'을 함께 씁니다. 예: 'ASML 크리스토프 푸케 CEO는'. 이름만 쓰지 않습니다.
-  단, 누구나 아는 인물(국가 정상 · 세계적 기업 창업자 · CEO: 트럼프 · 이재명 · 시진핑 · 푸틴 · 김정은 · 젠슨 황 · 일론 머스크 등)은
-  제목 · 요약 · 본문 어디서나 이름만 쓰고 직위 · 직함을 붙이지 않습니다. 처음엔 '도널드 트럼프', 그다음엔 '트럼프'도 됩니다.
-    예: '도널드 트럼프가' · '이재명은' · '젠슨 황이' · '시진핑과 푸틴은' (O) / '도널드 트럼프 미국 대통령이' (X).
+  단, 누구나 아는 인물(국가 정상 · 세계적 기업 창업자 · CEO: 트럼프 · 이재명 · 시진핑 · 푸틴 · 김정은 · 젠슨 황 · 일론 머스크 · 베센트 등)은
+  제목 · 요약 · 본문 어디서나 '이름 + 직함'으로 쓰고, 직함 앞의 나라 · 회사 이름은 붙이지 않습니다. 처음엔 '도널드 트럼프', 그다음엔 '트럼프'도 됩니다.
+    예: '트럼프 대통령이' · '이재명 대통령은' · '젠슨 황 CEO가' · '시진핑 주석과 푸틴 대통령은' (O) / '도널드 트럼프 미국 대통령이' · '젠슨 황 엔비디아 CEO가' (X).
     자리 자체가 소식이면(취임 · 사임 · 복귀) 직함을 그대로 두고, 지금 자리가 아니면 '트럼프 전 대통령'처럼 씁니다.
   사람 이름은 굵게 하지 않습니다.
 - 재료에 없는 배경 지식(지난 연도 · 날짜 · 역사 · 다른 사건)을 덧붙이지 않습니다. 알고 있는 사실이라도 재료에 없으면 쓰지 않습니다.
@@ -411,7 +411,8 @@ def people_lines(ev):
     for p in people(ev):
         role = names.role(p)
         if names.is_famous(p["name"]):                      # 36절 R53
-            rows.append(f"- {p['name']} (누구나 아는 인물) → 이름만, 직위 · 직함을 붙이지 않음")
+            how = " ".join(x for x in (p["name"], names.short_title(p["title"])) if x)
+            rows.append(f"- {p['name']} (누구나 아는 인물) → '{how}'처럼 이름 + 직함, 나라 · 회사 이름은 붙이지 않음")
         elif p["foreign"]:
             how = " ".join(x for x in (p["org"], p["name"], p["title"]) if x)
             rows.append(f"- {p['name']} (외국) → '{how}'처럼 회사 · 이름 · 직함을 함께")
@@ -426,7 +427,7 @@ def foreign_issues(text, where, ev):
     """외국 사람을 처음 쓴 문장에 소속 · 직함이 없는 글 (11-25: '회사 + 이름 + 직함'). 소속 · 직함을 모르면 보지 않는다."""
     sents = re.split(r"(?<=[.?!])\s+", text)
     for p in people(ev):
-        if not p["foreign"] or names.is_famous(p["name"]):   # 누구나 아는 인물은 이름만 (36절 R53)
+        if not p["foreign"] or names.is_famous(p["name"]):   # 누구나 아는 인물은 소속을 붙이지 않음 (36절 R53, 12-06 이름 + 직함)
             continue
         first = next((s for s in sents if p["name"] in s), None)
         if first is None:
@@ -623,7 +624,7 @@ def write_one(ev, today):
         if not isinstance(out, dict):
             issues = ["JSON 형식이 아닙니다"]
             continue
-        fp = names.famous_plain                               # 36절 R53: 누구나 아는 인물의 직위 · 직함은 코드로도 뺀다
+        fp = names.famous_plain                               # 36절 R53 (12-06): 누구나 아는 인물 직함 앞 나라 · 회사 이름은 코드로도 뺀다
         post = {"title": fp(plain(str(out.get("title") or ""))).strip(), "body": tidy_marks(fp(str(out.get("body") or "").strip())),
                 "slug": slugify(str(out.get("slug") or "")), "summary": fp(plain(str(out.get("summary") or ""))).strip(),
                 "banner": tidy_banner(out.get("banner"))}
