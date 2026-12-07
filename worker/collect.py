@@ -21,7 +21,7 @@ import json
 import os
 import re
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 
 import links as links_mod
@@ -697,6 +697,26 @@ def _clean_fact(f):
     }
 
 
+def fix_when(when, ts):
+    """사실 '때'의 연도가 기사 게시일과 1년 어긋난 것을 바로잡는다 (12-07: 12-05 기사의 '3일'을 2025-12-03으로 뽑음).
+    게시 연도로 바꾼 날짜가 게시일 60일 전 ~ 7일 뒤 안이고, 원래 날짜는 그 밖이면 게시 연도로. 아니면 그대로."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})(?:-(\d{2}))?", when or "")
+    if not m or not ts:
+        return when
+    pub = datetime.fromtimestamp(ts, KST).date()
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3) or 1)
+    if abs(y - pub.year) != 1:
+        return when
+    try:
+        got, fixed = date(y, mo, d), date(pub.year, mo, d)
+    except ValueError:
+        return when
+    near = lambda x: -60 <= (x - pub).days <= 7
+    if near(fixed) and not near(got):
+        return f"{pub.year}" + when[4:]
+    return when
+
+
 def copied(what, text, n=25):
     """what에 기사 본문과 n글자 이상 같은 구간이 있나 (띄어쓰기 무시)."""
     a, b = re.sub(r"\s+", "", what), re.sub(r"\s+", "", text)
@@ -860,6 +880,10 @@ def extract_facts(chosen, texts, stats):
                 f = _clean_fact(f)
                 if not f:
                     continue
+                when = fix_when(f["when"], c.get("ts"))
+                if when != f["when"]:
+                    stats["whenFixed"] = stats.get("whenFixed", 0) + 1
+                    f["when"] = when
                 if f["quote"]:
                     f["quote"] = check_quote(f["quote"], texts[c["id"]])
                     stats["quotes"] += 1
@@ -1146,7 +1170,8 @@ def main():
         extract_facts(chosen, texts, stats)
         log(f"④ 사실: 사실 {stats['facts']}개 (기사 문장과 겹친 줄 {stats['copiedFacts']}개, 실패한 묶음 {stats['factBatchesFailed']}개, "
             f"발언 {stats['quotes']}개 중 본문에 없음 {stats['quotesUnverified']}개, "
-            f"전망 {stats['outlooks']}개 중 숫자가 본문에 없음 {stats['outlooksUnverified']}개){tok_since(t4)}")
+            f"전망 {stats['outlooks']}개 중 숫자가 본문에 없음 {stats['outlooksUnverified']}개"
+            f"{', 때 연도 고침 ' + str(stats['whenFixed']) + '개' if stats.get('whenFixed') else ''}){tok_since(t4)}")
         if blog_db is not None and stats.get("headlines") is not None:   # 본문을 받은 기사에는 종목을 붙여 다시 쓴다
             stocks = {}
             for c in chosen:

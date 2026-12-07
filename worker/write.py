@@ -22,7 +22,7 @@ import os
 from collections import Counter
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 
 import links
@@ -329,6 +329,15 @@ def check_dates(text, today):
             short = f"{m.group(3)}일" if mo == today.month else f"{mo}월 {m.group(3)}일"
             issues.append(f"날짜 '{m.group()}'는 '{short}'처럼 쓰세요 (올해 연도 · 이번 달은 쓰지 않습니다)")
             break
+        if m.group(1) and y == today.year - 1:                # 12-07: 재료 '때'가 2025-12-03으로 잘못 뽑혀 '2025년 12월 3일'이 나감
+            try:
+                gap = (today.date() - date(today.year, mo, int(m.group(3)))).days
+            except ValueError:
+                gap = -1
+            if 0 <= gap <= 45:
+                issues.append(f"날짜 '{m.group()}'는 연도가 틀렸을 수 있습니다(지난해 같은 무렵). 올해 일이면 '{m.group(3)}일'처럼, "
+                              "확실하지 않으면 날짜를 빼세요")
+                break
     return issues
 
 
@@ -427,19 +436,18 @@ def company_issues(text, where):
 
 
 def main_company(ev):
-    """사건의 대표 회사 이름 (12-07 사용자: '회사 측'만 쓰지 말고 회사 이름을 찾아 쓴다). 못 찾으면 ''.
-    종목 칸 · 사람 소속 후보 중 사건 이름 · 사실 줄에 가장 많이 나온 것 (사건 이름에 나오면 크게 친다)."""
+    """사건의 대표 회사 이름 (12-07 사용자: '회사 측'만 쓰지 말고 회사 이름을 찾아 쓴다). 확실하지 않으면 ''.
+    후보(종목 · who · 사람 소속) 중 사건 이름에 나오는 것, 아니면 사실 절반 넘게의 종목 칸에 든 것만 —
+    비트코인 사건처럼 종목이 없고 소속만 여럿이면 엉뚱한 회사(기자 소속 · 다른 은행)로 바꾸지 않게 고르지 않는다."""
     facts = ev.get("facts", [])
     text = " ".join(f"{f.get('what') or ''} {f.get('who') or ''}" for f in facts)
     title = ev.get("title") or ""
-    cands = [s["name"] for s in top_stocks(ev)]
-    cands += [p["org"] for p in people(ev) if p.get("org") and p["org"] not in cands]
-    best, best_score = "", 0
-    for i, c in enumerate(cands):
-        score = text.count(c) + (5 if c in title else 0) + (1 if i == 0 else 0)   # 첫 종목은 가장 많이 나온 종목
-        if score > best_score:
-            best, best_score = c, score
-    return best
+    stock_n = Counter(n for f in facts for n in {(st.get("name") or "").strip() for st in f.get("stocks") or []} if n)
+    cands = sorted(names.org_names(facts), key=lambda c: (-(c in title), -stock_n[c], -text.count(c)))
+    for c in cands:
+        if len(c) >= 2 and (c in title or stock_n[c] * 2 > len(facts)):
+            return c
+    return ""
 
 
 def name_company(text, company):

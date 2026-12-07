@@ -92,19 +92,36 @@ def famous_plain(text):
     return _AFTER.sub(lambda m: (lambda st: f"{m.group(1)} {st}{m.group(3) or ''}{_famous_particle(st, m.group(4))}")(short_title(m.group(2))), t)
 
 
+def org_names(facts):
+    """사실들에 나오는 회사 · 기관 이름 (사람 소속 · 종목 칸). who 칸은 사람 이름도 들어 있어 넣지 않는다."""
+    out = set()
+    for f in facts or []:
+        out |= {(p.get("org") or "").strip() for p in f.get("people") or []}
+        out |= {(s.get("name") or "").strip() for s in f.get("stocks") or []}
+    out.discard("")
+    return out
+
+
 def people(facts):
-    """사실들에 나오는 사람 [{name, org, title, foreign}]. ④ people 칸(11-25부터)과 발언자를 합친다 (이름마다 하나)."""
+    """사실들에 나오는 사람 [{name, org, title, foreign}]. ④ people 칸(11-25부터)과 발언자를 합친다 (이름마다 하나).
+    12-07: 발언자 칸에 든 회사 이름('엔비디아' · '바이낸스')은 사람이 아니다 — 한글 4자라 숨길 한국인으로 보여
+    글에서 회사 이름이 통째로 금지되고 '회사 측'이 됐다. 소속 · 종목에 있거나, 사람 칸에 없고 직함 없이 사실 문장 맨 앞 주어로 나오면 뺀다."""
     out = {}
+    orgs = org_names(facts)
+    persons = {(p.get("name") or "").strip() for f in facts or [] for p in f.get("people") or []}
     for f in facts or []:
         for p in f.get("people") or []:
             name = (p.get("name") or "").strip()
-            if name and name not in NOT_NAME:
+            if name and name not in NOT_NAME and name not in orgs:
                 d = out.setdefault(name, {"name": name, "org": "", "title": "", "foreign": False})
                 d["org"], d["title"] = d["org"] or (p.get("org") or "").strip(), d["title"] or (p.get("title") or "").strip()
                 d["foreign"] = d["foreign"] or p.get("foreign") is True
         q = f.get("quote") or {}
         name = (q.get("speaker") or "").strip()
-        if name and name not in NOT_NAME and not q.get("anonymous"):
+        is_org = name in orgs or (not (q.get("title") or "").strip() and name not in persons   # 사람 칸에 없고 직함 없이
+                                   and re.match(rf"{re.escape(name)}(?:은|는|이|가|도|의|측)", (f.get("what") or "").strip()))  # 문장 주어
+        is_org = bool(is_org)
+        if name and name not in NOT_NAME and not q.get("anonymous") and not is_org:
             d = out.setdefault(name, {"name": name, "org": "", "title": "", "foreign": not KO_NAME.fullmatch(name)})
             d["title"] = d["title"] or (q.get("title") or "").strip()
     return list(out.values())
