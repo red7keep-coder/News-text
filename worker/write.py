@@ -64,7 +64,7 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
 
 사건: {title}
 분류: {cat}
-기준일: {date} (글에서는 '{day}일'로 씁니다)
+{company_line}기준일: {date} (글에서는 '{day}일'로 씁니다)
 
 재료 (사실, 괄호는 그 사실을 쓴 독립 출처 수):
 {facts}
@@ -96,6 +96,8 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
     대기업 총수: 그룹 회장
   그 밖의 한국 사람(대표이사 · 임원 · 부장 · 국회의원 · 차관 · 연구원 등)은 이름을 쓰지 않고 '회사 · 기관 부서 직함'으로만 씁니다.
     예: '현대모비스 기획팀 부장은' (O) / '현대모비스 이규석은' (X). 재료에 직함이 없으면 '현대모비스 측은'처럼 씁니다.
+  회사 · 기관은 언제나 이름을 씁니다. '회사 측은' · '회사는' · '당사는' · '해당 회사는'처럼 어느 회사인지 없이 쓰지 않습니다.
+    재료가 '회사는'이라고만 적었으면 위 '사건의 회사'나 재료의 다른 줄에서 그 회사 이름을 찾아 씁니다.
   외국 사람은 '회사 · 기관 + 이름 + 직함'을 함께 씁니다. 예: 'ASML 크리스토프 푸케 CEO는'. 이름만 쓰지 않습니다.
   단, 누구나 아는 인물(국가 정상 · 세계적 기업 창업자 · CEO: 트럼프 · 이재명 · 시진핑 · 푸틴 · 김정은 · 젠슨 황 · 일론 머스크 · 베센트 등)은
   제목 · 요약 · 본문 어디서나 '이름 + 직함'으로 쓰고, 직함 앞의 나라 · 회사 이름은 붙이지 않습니다. 처음엔 '도널드 트럼프', 그다음엔 '트럼프'도 됩니다.
@@ -400,12 +402,67 @@ def name_issues(text, where, hidden):
     """이름을 쓰면 안 되는 사람의 이름이 든 글 (11-25: '현대모비스 이규석이 …')."""
     for name, role in hidden.items():
         if name in text:
-            how = f"직함('{role}')으로" if role else "'회사 측은'처럼"
-            return [f"{where}에 '{name}'의 이름을 썼습니다. 이 사람은 이름을 쓰지 않습니다. 이름을 빼고 회사 · 부서 {how} 쓰세요"]
+            if role:
+                return [f"{where}에 '{name}'의 이름을 썼습니다. 이 사람은 이름을 쓰지 않습니다. 이름을 빼고 직함('{role}')으로 쓰세요"]
+            return [f"{where}에 '{name}'의 이름을 썼습니다. 이 사람은 이름을 쓰지 않습니다. 이름을 빼고 재료에서 이 사람이 속한 "
+                    "회사 · 기관 이름을 찾아 '○○ 측은'처럼 쓰세요('회사 측'처럼 이름 없이 쓰지 않음)"]
     return []
 
 
-def people_lines(ev):
+# 12-07 사용자: 어느 회사인지 없이 '회사 측은' · '회사는'만 쓴 글이 나갔다. 회사 · 당사가 홀로 쓰이면 고쳐 쓰기.
+# '자회사' · '투자회사'처럼 붙은 말과 '두 회사' · '각 회사'처럼 수 · 범위를 가리키는 말은 뺀다.
+BARE_COMPANY = re.compile(r"(?<![가-힣A-Za-z0-9&])((?:해당|동)\s?)?(회사|당사)(?=\s*(?:측|들|는|은|가|이|의|도|에|와|과|로|를|만)|[\s.,]|$)")
+COMPANY_COUNT = re.compile(r"(?:^|(?<=[\s'\"(]))(?:두|세|네|다섯|양|각|여러|모든|다른|같은|한|몇|\d+개|이|그)\s*$")
+
+
+def company_issues(text, where):
+    """어느 회사인지 이름 없이 '회사 측은' · '회사는'만 쓴 글."""
+    for m in BARE_COMPANY.finditer(text):
+        if not m.group(1) and COMPANY_COUNT.search(text[:m.start()]):
+            continue
+        ctx = text[max(0, m.start() - 10):m.end() + 6].replace("\n", " ")
+        return [f"{where}에 '{m.group().strip()}'처럼 어느 회사인지 이름 없이 쓴 곳이 있습니다('…{ctx}…'). "
+                "재료에 있는 회사 · 기관 이름으로 바꾸고, 이름을 모르면 그 말을 빼세요"]
+    return []
+
+
+def main_company(ev):
+    """사건의 대표 회사 이름 (12-07 사용자: '회사 측'만 쓰지 말고 회사 이름을 찾아 쓴다). 못 찾으면 ''.
+    종목 칸 · 사람 소속 후보 중 사건 이름 · 사실 줄에 가장 많이 나온 것 (사건 이름에 나오면 크게 친다)."""
+    facts = ev.get("facts", [])
+    text = " ".join(f"{f.get('what') or ''} {f.get('who') or ''}" for f in facts)
+    title = ev.get("title") or ""
+    cands = [s["name"] for s in top_stocks(ev)]
+    cands += [p["org"] for p in people(ev) if p.get("org") and p["org"] not in cands]
+    best, best_score = "", 0
+    for i, c in enumerate(cands):
+        score = text.count(c) + (5 if c in title else 0) + (1 if i == 0 else 0)   # 첫 종목은 가장 많이 나온 종목
+        if score > best_score:
+            best, best_score = c, score
+    return best
+
+
+def name_company(text, company):
+    """이름 없이 쓴 '회사 측은' · '회사는' · '당사는'을 사건의 회사 이름으로 바꾼다. [(바꾸기 전, 뒤)]도 함께."""
+    if not company or not text:
+        return text, []
+    out, done, last = [], [], 0
+    for m in BARE_COMPANY.finditer(text):
+        if not m.group(1) and COMPANY_COUNT.search(text[:m.start()]):
+            continue
+        end = m.end()
+        side = re.match(r"\s*측", text[end:])                 # '회사 측은' → '엔비디아는'
+        if side:
+            end += side.end()
+        right = names._fix_josa(company[-1], text[end:end + 3])
+        out.append(text[last:m.start()] + company + right)
+        done.append(f"{text[m.start():end + 3].strip()} → {company}{right}")
+        last = end + 3
+    out.append(text[last:])
+    return "".join(out), done
+
+
+def people_lines(ev, company=""):
     """글쓰기에 넘길 사람 줄: 사람마다 글에 쓸 꼴."""
     rows = []
     for p in people(ev):
@@ -419,7 +476,12 @@ def people_lines(ev):
         elif not names.is_hidden(p):
             rows.append(f"- {p['name']} ({role}) → 이름을 써도 됨")
         else:
-            rows.append(f"- {p['name']} ({role or '직함 모름'}) → 이름을 쓰지 않음, 직함으로만: {role or '회사 측'}")
+            if role:
+                rows.append(f"- {p['name']} ({role}) → 이름을 쓰지 않음, 직함으로만: {role}")
+            else:                                            # 12-07: '회사 측'만 넘겨 회사 이름 없는 글이 나갔다
+                where = f"'{company} 측'처럼 (소속이 다르면 재료에서 찾은 회사 · 기관 이름으로)" if company else \
+                    "재료에서 속한 회사 · 기관 이름을 찾아 '○○ 측'처럼"
+                rows.append(f"- {p['name']} (소속 · 직함 모름) → 이름을 쓰지 않음. {where} 씀('회사 측'처럼 이름 없이 쓰지 않음)")
     return "\n".join(rows) or "- 없음"
 
 
@@ -468,7 +530,7 @@ def summary_issue(summary, ok_set, bad_set, fact_text, today, names=None):
     if not summary:
         return ""
     bad = (num_issues(summary, "요약", ok_set, bad_set, fact_text) + (check_dates(summary, today) if today else [])
-           + name_issues(summary, "요약", names or {}))
+           + name_issues(summary, "요약", names or {}) + company_issues(summary, "요약"))
     for rx, msg in BANNED:
         if rx.search(summary):
             bad.append(msg)
@@ -496,7 +558,8 @@ def check(post, ev, ok_set, bad_set, fact_text, today=None):
         issues.append("제목 끝 마침표를 빼세요")
     names = hidden_names(ev)
     for text, where in ((title, "제목"), (body, "본문")):
-        issues += num_issues(text, where, ok_set, bad_set, fact_text) + name_issues(text, where, names)
+        issues += (num_issues(text, where, ok_set, bad_set, fact_text) + name_issues(text, where, names)
+                   + company_issues(text, where))
     issues += foreign_issues(body, "본문", ev)
     sentences = [x.strip() for x in re.split(r"(?<=[.?!])\s+", body) if x.strip()]
     bad_end = [x for x in sentences if not x.endswith("니다.")]
@@ -612,10 +675,13 @@ def top_sector(ev):
 def write_one(ev, today):
     facts, agreed, single, ok_set, bad_set, fact_text = materials(ev, today)
     date = f"{today.year}년 {today.month}월 {today.day}일"
-    base = dict(title=ev["title"], cat=CAT_KO.get(ev.get("cat"), "그 밖"), date=date, day=today.day,
-                facts=facts, agreed=agreed, single=single, people=people_lines(ev),
+    company = main_company(ev)
+    company_line = (f"사건의 회사: {company} (재료에 '회사는'이라고만 적힌 곳도 이 회사입니다. 글에는 이 이름을 씁니다)\n"
+                    if company else "")
+    base = dict(title=ev["title"], cat=CAT_KO.get(ev.get("cat"), "그 밖"), date=date, day=today.day, company_line=company_line,
+                facts=facts, agreed=agreed, single=single, people=people_lines(ev, company),
                 min_chars=MIN_CHARS, max_chars=MAX_CHARS, title_max=TITLE_MAX, count_rule=number_style.RULE_KO[2:])
-    post, issues, tries, used = None, [], 0, []
+    post, issues, tries, used, named = None, [], 0, [], []
     for tries in range(1, WRITE_TRIES + 1):
         fix = FIX_BLOCK.format(issues="\n".join(f"- {i}" for i in issues), title=post["title"], body=post["body"]) if post else ""
         out = _generate(WRITE_PROMPT.format(fix=fix, **base))
@@ -628,10 +694,13 @@ def write_one(ev, today):
         post = {"title": fp(plain(str(out.get("title") or ""))).strip(), "body": tidy_marks(fp(str(out.get("body") or "").strip())),
                 "slug": slugify(str(out.get("slug") or "")), "summary": fp(plain(str(out.get("summary") or ""))).strip(),
                 "banner": tidy_banner(out.get("banner"))}
+        for k in ("title", "summary", "body"):                # 12-07: 남은 '회사 측'은 코드로 회사 이름으로
+            post[k], done = name_company(post[k], company)
+            named += [d for d in done if d not in named]
         issues = check(post, ev, ok_set, bad_set, fact_text, today)
         if not issues:
             break
-    fact = {"removed": [], "model": "", "summaryDropped": "", "numberStyle": []}
+    fact = {"removed": [], "model": "", "summaryDropped": "", "numberStyle": [], "company": company, "named": named}
     if post and not issues and post.get("summary"):           # 요약은 고쳐 쓰지 않는다: 걸리면 비우고 블로그가 대체한다 (12절)
         why = summary_issue(post["summary"], ok_set, bad_set, fact_text, today, hidden_names(ev))
         if why:
@@ -751,6 +820,7 @@ def main():
             "slug": post.get("slug", "") if post else "", "factRemoved": fact["removed"], "factModel": fact["model"],
             "summary": post.get("summary", "") if post else "", "banner": post.get("banner", {}) if post else {},
             "summaryDropped": fact["summaryDropped"], "version": BLOG_VERSION,
+            "company": fact["company"], "companyNamed": fact["named"],
             "issues": issues, "tries": tries, "models": used,
             "eventTitle": ev["title"], "event": links.event_name(ev), "cat": ev.get("cat"), "direction": ev.get("direction"), "stage": ev.get("stage"),
             "sourceCount": ev.get("sourceCount"), "outlets": ev.get("outlets", []),
@@ -765,7 +835,9 @@ def main():
             except Exception as e:                          # 블로그 저장소가 안 돼도 수집기 글은 남는다
                 log(f"   블로그 저장소에 못 씀 ({type(e).__name__})")
         log(f"⑥ ⑦ {i + 1}편: {status} (시도 {tries}번, 걸린 것 {len(issues)}개, 사실 확인으로 지운 문장 {len(fact['removed'])}개)"
-            + (f", 숫자 표기 {' · '.join(fact['numberStyle'])}" if fact["numberStyle"] else ""))
+            + (f", 숫자 표기 {' · '.join(fact['numberStyle'])}" if fact["numberStyle"] else "")
+            + (f", 회사 이름 넣음 {' · '.join(fact['named'])}" if fact["named"] else "")
+            + ("" if fact["company"] else ", 사건의 회사 못 찾음"))
     if blog_db is not None:
         try:
             log(f"   블로그 사건별 사실에 글 이어 붙임: 사건 {link_facts(db, blog_db, sets[0].id, es.get('events', []), now)}개")
