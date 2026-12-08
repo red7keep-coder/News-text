@@ -2,23 +2,11 @@ name: headlines
 
 # 가벼운 회차 (worker/collect.py, LIGHT=1): ① 목록 · ② 고르기 · 제목 묶음(headlines), 그리고 2곳 이상이 다룬 사건만
 # 본문 20건 ③ 받기 · ④ 사실 · ⑤ 사건 → 블로그 저장소 facts (요청-알파스코프-뉴스-글-발행 31절 R38 · R39). 글쓰기는 하지 않는다.
-# 블로그가 평일 12:20 · 15:20 KST에 facts를 읽는다. 그 전에 끝나게 수집기가 일찍 돈다(사용자 11-26 "블로그는 그대로").
-# GitHub 예약은 50 ~ 65분(정기 회차는 85분까지) 늦게 시작하고, 가벼운 회차는 20 ~ 30분(503 많으면 +15분) 걸린다.
-# 그래서 10:20 · 13:20에 예약한다 → 보통 11:10 ~ 11:25 · 14:10 ~ 14:25에 시작해 11:30 ~ 11:50 · 14:30 ~ 14:50에 끝난다.
-# 장 마감 뒤 회차(42절 R70 · 43절): 전용 Cloudflare Worker(trigger/)가 평일 15:45 KST 정시에 close=true로 건다
-#   → 15:58 ~ 16:04 끝, 블로그 16:15 받기(마감 16:12) → 저녁 시황 1차(16:40)가 마감 기사를 본다.
-#   13:20 예약이 15:15 KST 넘어 시작하면 하지 않고 끝낸다: 블로그 15:20 받기는 이미 지났고, 같은 outlets 줄에서
-#   15:45 회차를 늦추기 때문이다(12-03은 15:39 시작). 그 시각까지의 제목 · 사건은 15:45 회차가 같이 본다.
+# 블로그가 평일 12:20 · 16:15 KST에 facts를 읽는다. 시작은 Cloudflare Worker(trigger/)가 평일 11:50 · 15:45 KST 정시에
+# workflow_dispatch로 건다(44절 — GitHub 예약은 50 ~ 85분 늦게 시작해 지웠다). 20분 안팎(503 많으면 +15분) 걸린다.
+# 15:45 회차는 15:30 장 마감 기사를 16:12 전에 facts로 낸다(42절 R70) → 저녁 시황 1차(16:40) 재료.
 on:
-  schedule:
-    - cron: "20 1 * * 1-5"   # 평일 10:20 KST 예약 → 블로그 12:20 받기 전에 끝나게
-    - cron: "20 4 * * 1-5"   # 평일 13:20 KST 예약 → 블로그 15:20 받기 전에 끝나게
   workflow_dispatch:
-    inputs:
-      close:
-        description: "장 마감 뒤 회차 (Worker가 15:45에 건다)"
-        type: string
-        default: ""
 
 concurrency:
   group: outlets      # collect · probe와 같은 줄: 언론사에 두 실행이 겹쳐 요청하지 않게
@@ -33,40 +21,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:
-      - name: 늦게 시작한 13:20 예약은 건너뜀
-        id: gate
-        env:
-          EVENT: ${{ github.event_name }}
-          CLOSE: ${{ inputs.close }}
-        run: |
-          now=$(TZ=Asia/Seoul date +%H%M)
-          echo "시작 ${now} KST · ${EVENT} · close=${CLOSE}"
-          if [ "$EVENT" = "schedule" ] && [ "$now" -ge 1515 ] && [ "$now" -lt 1700 ]; then
-            echo "15:15 넘어 시작한 예약 — 15:45 장 마감 회차가 대신 본다"
-            echo "skip=1" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/checkout@v4
-        if: steps.gate.outputs.skip != '1'
 
       - uses: actions/setup-python@v5
-        if: steps.gate.outputs.skip != '1'
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: worker/requirements.txt
 
       - run: pip install -r worker/requirements.txt
-        if: steps.gate.outputs.skip != '1'
 
       - uses: google-github-actions/auth@v2
-        if: steps.gate.outputs.skip != '1'
         with:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
           service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
 
       - name: 목록 · 고르기 · 제목 묶음 · 사실(2곳 이상 20건)
-        if: steps.gate.outputs.skip != '1'
         working-directory: worker
         run: python collect.py
         env:

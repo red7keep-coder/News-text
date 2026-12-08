@@ -1,42 +1,55 @@
-// 장 마감 뒤 가벼운 회차 (요청 문서 42절 R70 · 43절): 평일 15:45 KST 정시에 headlines.yml 을 workflow_dispatch 로 건다.
-// GitHub 예약(schedule)은 50 ~ 85분 늦게 시작해 16:12 마감(블로그 16:15 kr-facts 받기)에 맞출 수 없다.
+// 뉴스 수집기 시간표 (요청 문서 42 · 43 · 44절): 모든 회차를 이 Worker가 한국 시각 정시에 workflow_dispatch 로 건다.
+// GitHub 예약(schedule)은 50 ~ 85분 늦게 시작해, 전에는 블로그 받기 시각보다 한참 당겨 예약했다(10:20 · 13:20 · 16:30).
+// 정시에 걸면 당길 필요가 없어 블로그 받기 바로 앞에 둔다. 회차 수는 그대로 하루 4번(주말 2번).
 // 1분마다 깨어 "지금이 그 분인가"만 본다. 언론사에 접속하는 것은 Actions 쪽이고, 여기서는 GitHub API 한 번뿐.
-// 한국 공휴일은 따로 거르지 않는다 (headlines.yml 의 10:20 · 13:20 예약과 같음).
-
+// 한국 공휴일은 따로 거르지 않는다.
+//
 // 저장소("소유자/이름")는 공개 코드에 적지 않고 Worker 비밀 값 GITHUB_REPO 로 넣는다
-const WORKFLOW = "headlines.yml";
 
-// 평일(월 ~ 금) 한국 시각, 분 단위
-const TIMES = [15 * 60 + 45];
+const DAY_MIN = 24 * 60;
 
-// 지금(UTC Date)이 걸 분인가
-export function due(date) {
+// at = 한국 시각(분), weekdays = 평일만
+//   07:00 정기 (밤사이 뉴스, 25분 안팎)
+//   11:50 가벼운 → 블로그 12:20 받기
+//   15:45 가벼운 → 15:30 장 마감 기사, 16:12 전에 끝 → 블로그 16:15 받기 · 저녁 시황 1차(16:40)
+//   17:30 정기 (장 마감 뒤, 25분 안팎) → 블로그 18:20 받기
+const SLOTS = [
+  { at: 7 * 60, workflow: "collect.yml", weekdays: false },
+  { at: 11 * 60 + 50, workflow: "headlines.yml", weekdays: true },
+  { at: 15 * 60 + 45, workflow: "headlines.yml", weekdays: true },
+  { at: 17 * 60 + 30, workflow: "collect.yml", weekdays: false },
+];
+
+// 지금(UTC Date) 걸 workflow 들
+export function dueWorkflows(date) {
   const kst = new Date(date.getTime() + 9 * 3600 * 1000);
   const wd = kst.getUTCDay(); // 0 = 일 · 6 = 토
-  if (wd === 0 || wd === 6) return false;
-  return TIMES.includes(kst.getUTCHours() * 60 + kst.getUTCMinutes());
+  const weekday = wd !== 0 && wd !== 6;
+  const m = (kst.getUTCHours() * 60 + kst.getUTCMinutes()) % DAY_MIN;
+  return SLOTS.filter((s) => s.at === m && (weekday || !s.weekdays)).map((s) => s.workflow);
 }
 
-async function dispatch(token, repo) {
+async function dispatch(token, repo, workflow) {
   if (!token || !repo) throw new Error("비밀 값 GITHUB_TOKEN · GITHUB_REPO 가 없다");
-  const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/${WORKFLOW}/dispatches`, {
+  const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "news-text-close-trigger",
+      "User-Agent": "news-text-trigger",
     },
-    body: JSON.stringify({ ref: "main", inputs: { close: "true" } }),
+    body: JSON.stringify({ ref: "main" }),
   });
-  if (res.status !== 204) throw new Error(`${WORKFLOW}: HTTP ${res.status} ${await res.text()}`);
+  if (res.status !== 204) throw new Error(`${workflow}: HTTP ${res.status} ${await res.text()}`);
 }
 
 export default {
   async scheduled(event, env) {
     const date = new Date(event.scheduledTime);
-    if (!due(date)) return;
-    await dispatch(env.GITHUB_TOKEN, env.GITHUB_REPO); // 실패하면 예외가 Cloudflare 로그(Cron Events)에 남는다
-    console.log(`dispatched ${WORKFLOW} (close) at ${date.toISOString()}`);
+    for (const workflow of dueWorkflows(date)) {
+      await dispatch(env.GITHUB_TOKEN, env.GITHUB_REPO, workflow); // 실패하면 예외가 Cloudflare 로그(Cron Events)에 남는다
+      console.log(`dispatched ${workflow} at ${date.toISOString()}`);
+    }
   },
 };

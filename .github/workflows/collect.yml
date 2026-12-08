@@ -2,11 +2,9 @@ name: collect
 
 # 1단계 수집 (worker/collect.py): 목록 → 고르기 → 받기 → 사실 뽑기 → 사건 묶기. 글은 쓰지 않는다.
 # 결과는 Firestore(articles · eventsets · runs)에만 남고, 로그에는 건수만 찍힌다.
-# 예약: 07:00 KST(밤사이 뉴스) · 16:30 KST(장 마감 뒤). GitHub 예약 실행은 수십 분 늦을 수 있다.
+# 시작: Cloudflare Worker(trigger/)가 매일 07:00 KST(밤사이 뉴스) · 17:30 KST(장 마감 뒤, 블로그 18:20 받기 전) 정시에
+# workflow_dispatch로 건다(44절 — GitHub 예약은 50 ~ 85분 늦게 시작해 지웠다). 25분 안팎 걸린다.
 on:
-  schedule:
-    - cron: "0 22 * * *"    # 07:00 KST
-    - cron: "30 7 * * *"    # 16:30 KST
   workflow_dispatch:
     inputs:
       max_fetch:
