@@ -2,7 +2,7 @@ name: headlines
 
 # 가벼운 회차 (worker/collect.py, LIGHT=1): ① 목록 · ② 고르기 · 제목 묶음(headlines), 그리고 2곳 이상이 다룬 사건만
 # 본문 20건 ③ 받기 · ④ 사실 · ⑤ 사건 → 블로그 저장소 facts (요청-알파스코프-뉴스-글-발행 31절 R38 · R39). 글쓰기는 하지 않는다.
-# 블로그가 평일 12:20 · 16:15 KST에 facts를 읽는다. 시작은 Cloudflare Worker(trigger/)가 평일 11:50 · 15:45 KST 정시에
+# 블로그가 평일 12:40 · 16:15 KST(46절)에 facts를 읽는다. 시작은 Cloudflare Worker(trigger/)가 평일 11:50 · 15:45 KST 정시에
 # workflow_dispatch로 건다(44절 — GitHub 예약은 50 ~ 85분 늦게 시작해 지웠다). 20분 안팎(503 많으면 +15분) 걸린다.
 # 15:45 회차는 15:30 장 마감 기사를 16:12 전에 facts로 낸다(42절 R70) → 저녁 시황 1차(16:40) 재료.
 on:

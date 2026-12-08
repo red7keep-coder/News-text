@@ -9,7 +9,7 @@
 저장(Firestore, 비공개): articles · eventsets · runs · outlet_state · eventnames, outlets.feed
 블로그 저장소(BLOG_PROJECT, 블로그가 읽기만): headlines — 고르기를 통과한 제목 묶음(본문 없음, 문서당 1,500건 · 제목마다 대상별 방향 dirs — 38절, 중립은 싣지 않음). 30일 지나면 지운다
   facts — 정기 · 가벼운 회차 ⑤의 사건별 사실(언론사 · 주소 · 제목 없음, 문서당 900KB, 15절). 30일 지나면 지운다
-시작은 Cloudflare Worker(trigger/)가 정시에 건다(44절): 정기 매일 07:00 · 17:30, 가벼운 평일 11:50 · 15:45 → 블로그 12:20 · 16:15 받기
+시작은 Cloudflare Worker(trigger/)가 정시에 건다(44절): 정기 매일 07:00 · 17:30, 가벼운 평일 11:50 · 15:45 → 블로그 12:40 · 16:15 받기(46절)
 가벼운 회차(LIGHT=1): ① 목록 · ② 고르기 · headlines, 그리고 31절 R39대로
   제목으로 이미 2곳 이상이 다룬 사건만 LIGHT_FETCH건 ③ 받기 · ④ 사실 · ⑤ 사건 → facts (글쓰기 없음).
   '이미 본 것'으로 남기지 않는다 (정기 회차 headlines · 사건 이름이 제목 전부를 보게 — 11절 Q12).
