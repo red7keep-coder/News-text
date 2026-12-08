@@ -197,8 +197,9 @@ EVENTS_PROMPT = """아래는 여러 언론사 기사에서 뽑은 사실 목록�
 같은 사건을 다룬 사실끼리 묶으세요. 같은 회사의 같은 발표 · 같은 정책 · 같은 지표 발표면 같은 사건입니다.
 주제가 비슷해도 다른 회사 · 다른 발표면 다른 사건입니다.
 모든 사실id는 정확히 한 사건에 들어가야 합니다 (사실 하나뿐인 사건도 됩니다).
-한 사건 안에서는 같은 사실(다른 기사가 같은 내용 · 같은 숫자를 전한 것)끼리 한 묶음으로 넣으세요.
+한 사건 안에서는 같은 사실(다른 기사가 같은 행위 · 같은 숫자를 전한 것)끼리만 한 묶음으로 넣으세요.
 facts는 묶음의 목록입니다. 예: [["사실id","사실id"],["사실id"]]. 내용이 조금이라도 다르면 다른 묶음입니다.
+같은 사건의 다른 사실(무슨 일 · 규모 숫자 · 발언 · 다음 일정)은 각각 다른 묶음입니다. 사실id 앞 10자가 같은(같은 기사의) 사실 둘은 같은 묶음에 넣지 마세요.
 사건마다 title을 새로 쓴 한 문장(40자 안팎)으로, cat을 아래 분류 코드 중 하나로 붙이세요. 분류: {cats}
 사건마다 scheduled와 surprise도 붙이세요.
 - scheduled: 미리 일정이 잡혀 있던 발표 · 결정 · 보고면 true(실적 발표 · 금통위 · FOMC · CPI · 고용 · 수출입 통계 등). 예고 없이 생긴 일이면 false.
@@ -535,6 +536,29 @@ def _ko_fact(f):
     return dict(f, what=ko(f.get("what")), who=ko(f.get("who")), quote=q)
 
 
+def _row_kind(f):
+    """사실 줄 순서 (47절 · 48절): 0 무슨 일 · 1 숫자 · 2 발언 · 3 다음 일정."""
+    q = f.get("quote") or {}
+    if f.get("ahead"):
+        return 3
+    if q.get("verified") and not q.get("anonymous") and (q.get("text") or "").strip():
+        return 2
+    return 1 if f.get("numbers") else 0
+
+
+def _blog_rows(rows):
+    """블로그로 보낼 사실 줄 (41절 R66): 2곳 이상이 전한 줄을 BLOG_FACT_ROWS까지(많이 전한 순으로 고름),
+    맨 앞은 가장 많이 전한 줄(무슨 일), 나머지는 숫자 → 발언 → 다음 일정 순. 2곳 이상 줄이 없으면 예전처럼 줄을 그대로(앞 몇 개)."""
+    multi = [r for r in rows if r["sources"] >= 2]
+    pool = sorted(multi or rows, key=lambda r: -r["sources"])[:BLOG_FACT_ROWS]
+    if pool:
+        head, rest = pool[0], pool[1:]
+        pool = [head] + sorted(rest, key=lambda r: (r["_kind"], -r["sources"]))
+    for r in pool:
+        r.pop("_kind", None)
+    return pool
+
+
 def blog_event(ev, post=""):
     ev = dict(ev, facts=[_ko_fact(f) for f in ev["facts"]])
     rows = {}
@@ -552,7 +576,8 @@ def blog_event(ev, post=""):
                       "numbers": [{k: n[k] for k in ("name", "value", "unit", "kind")} for n in f["numbers"]],
                       "quote": _blog_quote(names.scrub_quote(f.get("quote"), ppl)), "stocks": f["stocks"], "sector": f["sector"],
                       "cat": f["cat"], "direction": f["direction"], "stage": f["stage"], "origin": f["origin"],
-                      "sources": f.get("sources", 1)})
+                      "sources": f.get("sources", 1), "_kind": _row_kind(f)})
+    facts = _blog_rows(facts)
     stocks, info = Counter(), {}
     for f in ev["facts"]:
         for st in f.get("stocks") or []:
@@ -574,6 +599,10 @@ def write_facts(blog_db, run_id, events, copied_dropped, now, links=None):
     links: {사건 이름: 글 slug} (28절 R37). 같은 실행의 글은 write.py가 쓴 뒤 다시 붙인다."""
     links = links or {}
     rows = [blog_event(e, links.get(links_mod.event_name(e), "")) for e in events if e["facts"]]
+    big = [r for r in rows if r["sourceCount"] >= 3]                 # 47절 · 48절 확인 수치: 3곳 이상 사건의 2곳 이상 사실 줄
+    lines = sorted(sum(1 for f in r["facts"] if f["sources"] >= 2) for r in big)
+    write_facts.last = {"big": len(big), "oneLine": sum(1 for n in lines if n <= 1),
+                        "median": lines[len(lines) // 2] if lines else 0, "max": lines[-1] if lines else 0}
     parts = _parts(rows)
     batch = blog_db.batch()
     for n, chunk in enumerate(parts, 1):
@@ -947,6 +976,9 @@ def event_surprise(scheduled, surprise, facts):
 
 
 EVENTS_RETRY = 1           # 사건 묶기 답이 사실의 절반도 못 덮으면 이만큼 다시 묻는다
+EVENTS_MAX_OUT = 65536     # 사건 묶기 출력 상한 (47절: 32,768에서 잘린 회차가 있었다, ②와 같이)
+BLOG_FACT_ROWS = 4         # 블로그로 보내는 사건당 사실 줄 (2곳 이상이 전한 줄, 41절 R66 · 47절)
+SAME_TEXT = 0.5            # 나눌 때 숫자가 겹치지 않으면 문장 유사도로 가까운 씨앗에 붙인다 (이 아래면 숫자 · 출처로만)
 
 
 def _fact_id(x, fidx):
@@ -986,6 +1018,54 @@ def _event_groups(out, fidx):
     return groups, used
 
 
+def _plain_what(f):
+    return re.sub(r"[^0-9A-Za-z가-힣]", "", f.get("what") or "")
+
+
+def split_same(g, fidx):
+    """41절 R66 · R52 (47절): 모델이 '같은 사실' 묶음에 다른 사실까지 넣으면 대표 1줄만 남고 나머지가 빠진다
+    (12-08: 3곳 이상 사건 21개 중 13개가 1줄 — LG에너지솔루션 9곳 · 숫자 26개). 확실한 증거로만 나눈다:
+    한 묶음에 같은 기사의 사실이 둘 이상이면 그것들은 서로 다른 사실이다. 그 기사(가장 많이 든 기사)의 사실을 씨앗으로 삼고,
+    다른 사실은 숫자가 겹치는 씨앗, 없으면 문장이 가장 닮은 씨앗(SAME_TEXT 이상)에 붙인다. 어디에도 못 붙으면 따로 둔다.
+    나눈 뒤 독립 출처 2곳 이상인 묶음이 하나도 없으면 나누지 않는다(블로그는 2곳 이상 줄만 싣는다 — 지금보다 나빠지지 않게)."""
+    per_art = Counter(fidx[x][0]["id"] for x in g)
+    art, n = per_art.most_common(1)[0] if per_art else (None, 0)
+    if n < 2:
+        return [g]
+    seeds = [[x] for x in g if fidx[x][0]["id"] == art]
+    keys = [{num_key(m) for m in fidx[s[0]][1]["numbers"]} for s in seeds]
+    texts = [_plain_what(fidx[s[0]][1]) for s in seeds]
+    alone = []
+    for x in g:
+        if fidx[x][0]["id"] == art:
+            continue
+        f = fidx[x][1]
+        mine = {num_key(m) for m in f["numbers"]}
+        hits = [i for i, k in enumerate(keys) if mine & k]
+        if hits:
+            i = max(hits, key=lambda i: len(mine & keys[i]))
+        else:
+            t = _plain_what(f)
+            score = [SequenceMatcher(None, t, s).ratio() for s in texts]
+            i = max(range(len(seeds)), key=lambda i: score[i])
+            if score[i] < SAME_TEXT:
+                alone.append([x])
+                continue
+        seeds[i].append(x)
+    return seeds + alone
+
+
+def _ahead(when, published):
+    """사실의 때가 기사 게시일보다 뒤면(다음 일정 — 발표일 · 재가동 예정 등) True. 47절 사실 줄 순서용."""
+    if not when or not published or not re.fullmatch(r"\d{4}-\d{2}(-\d{2})?", when):
+        return False
+    try:
+        day = published.astimezone(KST).strftime("%Y-%m-%d") if hasattr(published, "astimezone") else str(published)[:10]
+    except (TypeError, ValueError):
+        return False
+    return when > day[:len(when)]
+
+
 def build_events(arts, stats, same=None):
     """arts: [{id, no, url, title, publishedAt, facts}] → 사건 목록.
     확인 수(sourceCount)는 언론사 수가 아니라 독립 출처 수다 (source_ids). 숫자 일치도 독립 출처 두 곳 이상이어야 한다."""
@@ -1003,12 +1083,12 @@ def build_events(arts, stats, same=None):
     if not lines:
         return []
     prompt = EVENTS_PROMPT.format(cats=CAT_TEXT, lines="\n".join(lines))
-    groups, used = _event_groups(llm.generate_json(prompt, max_out=32768), fidx)
+    groups, used = _event_groups(llm.generate_json(prompt, max_out=EVENTS_MAX_OUT), fidx)
     for _ in range(EVENTS_RETRY):                            # 11-30 07:00: 답을 하나도 못 써서 사실이 모두 혼자 사건이 됐다
         if len(used) * 2 >= len(fidx):
             break
         stats["eventsRetried"] = stats.get("eventsRetried", 0) + 1
-        g2, u2 = _event_groups(llm.generate_json(prompt, max_out=32768), fidx)
+        g2, u2 = _event_groups(llm.generate_json(prompt, max_out=EVENTS_MAX_OUT), fidx)
         if len(u2) > len(used):
             groups, used = g2, u2
     stats["eventFacts"], stats["eventFactsCovered"] = len(fidx), len(used)
@@ -1018,12 +1098,24 @@ def build_events(arts, stats, same=None):
         if fid not in used:
             groups.append((fidx[fid][1]["what"][:120], fidx[fid][1]["cat"], [[fid]], False, 0))
     events = []
+    stats["sameSplit"] = stats["sameSplitRows"] = 0
     for title, cat, same_facts, scheduled, surprise in groups:
         title = famous_plain(title)                          # 36절 R53: 사건 제목도 이름만
         ids = [x for g in same_facts for x in g]
         outlets = sorted({fidx[x][0]["no"] for x in ids})
         art_list = list({fidx[x][0]["id"]: fidx[x][0] for x in ids}.values())
         src = dict(zip((a["id"] for a in art_list), source_ids([(a["no"], a.get("title", "")) for a in art_list], same)))
+        n_src = lambda g: len({src[fidx[x][0]["id"]] for x in g})
+        split = []
+        for g in same_facts:                             # 다른 사실까지 든 묶음 나누기 (split_same)
+            parts = split_same(g, fidx)
+            if len(parts) > 1 and (n_src(g) < 2 or any(n_src(p) >= 2 for p in parts)):
+                stats["sameSplit"] += 1
+                stats["sameSplitRows"] += sum(1 for p in parts if n_src(p) >= 2) - (n_src(g) >= 2)
+                split += parts
+            else:
+                split.append(g)
+        same_facts = split
         nums = {}
         for x in ids:
             a, f = fidx[x]
@@ -1044,8 +1136,8 @@ def build_events(arts, stats, same=None):
         names = Counter(famous_plain(a["event"]) for a in art_list if a.get("event"))   # 36절 R53: 12-02 전 기사 이름도
         fact_rows = []
         for k, g in enumerate(same_facts):               # 같은 사실 묶음마다 실은 곳(독립 출처) 수
-            n_src = len({src[fidx[x][0]["id"]] for x in g})
-            fact_rows += [dict(fidx[x][1], no=fidx[x][0]["no"], article=fidx[x][0]["id"], group=k, sources=n_src)
+            fact_rows += [dict(fidx[x][1], no=fidx[x][0]["no"], article=fidx[x][0]["id"], group=k, sources=n_src(g),
+                               ahead=_ahead(fidx[x][1].get("when"), fidx[x][0].get("publishedAt")))
                           for x in g]
         events.append({
             "title": title, "event": names.most_common(1)[0][0] if names else title,   # event: headlines와 같은 이름
@@ -1212,7 +1304,9 @@ def main():
         })
         log(f"⑤ 사건: 기사 {len(arts)}건에서 사건 {stats.get('events', 0)}개, 두 곳 이상 {stats.get('multiEvents', 0)}개 "
             f"(모델 답에 든 사실 {stats.get('eventFactsCovered', 0)} / 전체 {stats.get('eventFacts', 0)}"
-            + (f", 다시 물음 {stats['eventsRetried']}번" if stats.get("eventsRetried") else "") + f"){tok_since(t5)}")
+            + (f", 다시 물음 {stats['eventsRetried']}번" if stats.get("eventsRetried") else "")
+            + (f", 같은 사실 묶음 나눔 {stats['sameSplit']}개 → 2곳 이상 줄 +{stats['sameSplitRows']}" if stats.get("sameSplit") else "")
+            + f"){tok_since(t5)}")
         if blog_db is not None:
             try:
                 posts = links_mod.recent_posts(db, blog_db, now)        # 28절 R37: 지난 36시간 글
@@ -1221,6 +1315,8 @@ def main():
                 n, parts = write_facts(blog_db, run_id, events, stats.get("copiedDropped", 0), now, links)
                 stats["blogFacts"] = n
                 log(f"   블로그 사건별 사실: 사건 {n}개(글 이어 붙임 {len(links)}개) → 문서 {parts}개, 오래된 문서 {prune_headlines(blog_db, now, 'facts')}개 지움")
+                b = write_facts.last
+                log(f"   3곳 이상 사건 {b['big']}개: 2곳 이상 사실 줄 1줄 이하 {b['oneLine']}개 · 보통 {b['median']}줄 · 가장 많은 {b['max']}줄")
             except Exception as e:                        # 블로그 저장소가 안 돼도 수집은 이어 간다
                 log(f"   블로그 사건별 사실을 못 씀 ({type(e).__name__})")
             try:                                          # 시장 전망 (25절 R34, 지난 EVENT_HOURS 기사로 출처를 센다)
