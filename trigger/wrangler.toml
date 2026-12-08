@@ -1,0 +1,14 @@
+name = "news-text-close-trigger"
+main = "src/index.js"
+compatibility_date = "2026-10-01"
+# 뉴스 수집기 전용 (42절 덧붙임 — 수집기마다 따로). 올릴 Cloudflare 계정은 npx wrangler login 으로 고른다.
+# 계정을 고정하려면 그 계정 ID를 아래에 적는다 (방송 수집기 cron-trigger 처럼)
+# account_id = ""
+workers_dev = false   # HTTP 주소 없음 — cron으로만 돈다
+
+[triggers]
+# UTC. 한국 시간과 분(分)이 같다 (KST = UTC + 9, 서머타임 없음).
+# 1분마다 깨어난다. 실제로 걸지는 src/index.js 표가 정한다 (평일 15:45 KST)
+crons = ["* * * * *"]
+
+# 비밀값은 여기 쓰지 않는다: npx wrangler secret put GITHUB_TOKEN · npx wrangler secret put GITHUB_REPO ("소유자/저장소")
