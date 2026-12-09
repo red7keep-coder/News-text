@@ -1001,11 +1001,13 @@ def _event_groups(out, fidx):
     else:
         rows = out if isinstance(out, list) else []
     groups, used = [], set()
+    shape = _event_groups.shape = Counter()                  # 12-09: 모델 답의 묶음 꼴 (로그용 — 내용은 남기지 않음)
     for e in rows:
         if not isinstance(e, dict):
             continue
         same_facts = []                                      # 같은 사실 묶음 (예전 꼴 ["id", ...]도 받는다)
         for g in e.get("facts") or []:
+            shape["str" if not isinstance(g, list) else "2+" if len(g) >= 2 else "1"] += 1
             g = [_fact_id(x, fidx) for x in (g if isinstance(g, list) else [g])]
             g = list(dict.fromkeys(x for x in g if x and x not in used))
             if g:
@@ -1052,6 +1054,40 @@ def split_same(g, fidx):
                 continue
         seeds[i].append(x)
     return seeds + alone
+
+
+MERGE_TEXT = 0.65          # 코드로 묶을 때 숫자 근거 없이 같은 사실로 볼 문장 유사도
+MERGE_NUM_TEXT = 0.35      # 숫자(사건에 흔하지 않은 것)가 겹칠 때 필요한 문장 유사도
+
+
+def merge_same(ids, fidx, src):
+    """12-09 (54절): 모델이 한 사건 안 사실을 하나도 같은 사실로 묶지 않을 때(묶음 모두 1개) 코드가 묶는다.
+    다른 출처 기사의 사실 둘이 숫자(사건 사실 3분의 1 넘게에 나오는 흔한 숫자는 빼고)가 겹치고 문장이 조금 닮았거나,
+    문장이 많이 닮으면 이어 준다. 두 묶음은 모든 쌍이 이어져 있을 때만 합친다(줄줄이 이어 붙지 않게), 한 출처는 한 묶음에 한 번."""
+    keys = {x: {num_key(m) for m in fidx[x][1]["numbers"]} for x in ids}
+    seen = Counter(k for x in ids for k in keys[x])
+    keys = {x: {k for k in keys[x] if seen[k] * 3 <= len(ids)} for x in ids}
+    texts = {x: _plain_what(fidx[x][1]) for x in ids}
+    link, pairs = set(), []
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            if src[fidx[a][0]["id"]] == src[fidx[b][0]["id"]]:
+                continue
+            t = SequenceMatcher(None, texts[a], texts[b]).ratio()
+            if (keys[a] & keys[b] and t >= MERGE_NUM_TEXT) or t >= MERGE_TEXT:
+                pairs.append((t + (0.5 if keys[a] & keys[b] else 0), a, b))
+                link |= {(a, b), (b, a)}
+    where = {x: [x] for x in ids}
+    for _, a, b in sorted(pairs, reverse=True):
+        ga, gb = where[a], where[b]
+        if ga is gb or {src[fidx[x][0]["id"]] for x in ga} & {src[fidx[x][0]["id"]] for x in gb}:
+            continue
+        if not all((x, y) in link for x in ga for y in gb):
+            continue
+        ga += gb
+        for x in gb:
+            where[x] = ga
+    return list({id(g): g for g in where.values()}.values())
 
 
 def _ahead(when, published):
@@ -1105,6 +1141,11 @@ def build_events(arts, stats, same=None):
         art_list = list({fidx[x][0]["id"]: fidx[x][0] for x in ids}.values())
         src = dict(zip((a["id"] for a in art_list), source_ids([(a["no"], a.get("title", "")) for a in art_list], same)))
         n_src = lambda g: len({src[fidx[x][0]["id"]] for x in g})
+        if len(set(src.values())) >= 2 and all(len(g) == 1 for g in same_facts):   # 모델이 하나도 안 묶음 (54절)
+            merged = merge_same(ids, fidx, src)
+            if any(n_src(g) >= 2 for g in merged):
+                stats["sameMerged"] = stats.get("sameMerged", 0) + 1
+                same_facts = merged
         split = []
         for g in same_facts:                             # 다른 사실까지 든 묶음 나누기 (split_same)
             parts = split_same(g, fidx)
@@ -1305,6 +1346,8 @@ def main():
             f"(모델 답에 든 사실 {stats.get('eventFactsCovered', 0)} / 전체 {stats.get('eventFacts', 0)}"
             + (f", 다시 물음 {stats['eventsRetried']}번" if stats.get("eventsRetried") else "")
             + (f", 같은 사실 묶음 나눔 {stats['sameSplit']}개 → 2곳 이상 줄 +{stats['sameSplitRows']}" if stats.get("sameSplit") else "")
+            + (f", 모델이 안 묶어 코드로 묶은 사건 {stats['sameMerged']}개" if stats.get("sameMerged") else "")
+            + f", 모델 묶음 꼴 {dict(getattr(_event_groups, 'shape', {}))}"
             + f"){tok_since(t5)}")
         if blog_db is not None:
             try:
