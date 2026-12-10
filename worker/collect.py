@@ -1061,7 +1061,8 @@ MERGE_NUM_TEXT = 0.35      # 숫자(사건에 흔하지 않은 것)가 겹칠 �
 
 
 def merge_same(ids, fidx, src):
-    """12-09 (54절): 모델이 한 사건 안 사실을 하나도 같은 사실로 묶지 않을 때(묶음 모두 1개) 코드가 묶는다.
+    """12-09 (54절): 모델이 한 사건 안 다른 출처 사실을 하나도 같은 사실로 묶지 않을 때(2곳 이상 묶음 0개, 57절 R74 —
+    같은 기사 사실끼리만 묶은 답도) 코드가 모델 묶음을 버리고 사실 하나씩에서 다시 묶는다.
     다른 출처 기사의 사실 둘이 숫자(사건 사실 3분의 1 넘게에 나오는 흔한 숫자는 빼고)가 겹치고 문장이 조금 닮았거나,
     문장이 많이 닮으면 이어 준다. 두 묶음은 모든 쌍이 이어져 있을 때만 합친다(줄줄이 이어 붙지 않게), 한 출처는 한 묶음에 한 번."""
     keys = {x: {num_key(m) for m in fidx[x][1]["numbers"]} for x in ids}
@@ -1141,7 +1142,7 @@ def build_events(arts, stats, same=None):
         art_list = list({fidx[x][0]["id"]: fidx[x][0] for x in ids}.values())
         src = dict(zip((a["id"] for a in art_list), source_ids([(a["no"], a.get("title", "")) for a in art_list], same)))
         n_src = lambda g: len({src[fidx[x][0]["id"]] for x in g})
-        if len(set(src.values())) >= 2 and all(len(g) == 1 for g in same_facts):   # 모델이 하나도 안 묶음 (54절)
+        if len(set(src.values())) >= 2 and not any(n_src(g) >= 2 for g in same_facts):   # 다른 출처끼리 안 묶음 (54절 · 57절 R74)
             merged = merge_same(ids, fidx, src)
             if any(n_src(g) >= 2 for g in merged):
                 stats["sameMerged"] = stats.get("sameMerged", 0) + 1
