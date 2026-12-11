@@ -1064,18 +1064,25 @@ def merge_same(ids, fidx, src):
     """12-09 (54절): 모델이 한 사건 안 다른 출처 사실을 하나도 같은 사실로 묶지 않을 때(2곳 이상 묶음 0개, 57절 R74 —
     같은 기사 사실끼리만 묶은 답도) 코드가 모델 묶음을 버리고 사실 하나씩에서 다시 묶는다.
     다른 출처 기사의 사실 둘이 숫자(사건 사실 3분의 1 넘게에 나오는 흔한 숫자는 빼고)가 겹치고 문장이 조금 닮았거나,
-    문장이 많이 닮으면 이어 준다. 두 묶음은 모든 쌍이 이어져 있을 때만 합친다(줄줄이 이어 붙지 않게), 한 출처는 한 묶음에 한 번."""
+    문장이 많이 닮으면 이어 준다. 두 묶음은 모든 쌍이 이어져 있을 때만 합친다(줄줄이 이어 붙지 않게), 한 출처는 한 묶음에 한 번.
+    12-11 (57절 R81): 사실 3 ~ 5개인 작은 사건에서 '흔한 숫자' 빼기가 겹친 숫자를 다 지워(87시간 · 181억2300만달러) 못 잇던 것 —
+    두 사실에만 나오는 숫자는 흔하지 않은 것으로 둔다. 숫자 없는 두 사실은 주체(who)와 때(when)가 같고 문장이 조금 닮으면 잇는다
+    (메타 '뮤즈' 한국 출시 · 국내 서비스 시작)."""
     keys = {x: {num_key(m) for m in fidx[x][1]["numbers"]} for x in ids}
     seen = Counter(k for x in ids for k in keys[x])
-    keys = {x: {k for k in keys[x] if seen[k] * 3 <= len(ids)} for x in ids}
+    keys = {x: {k for k in keys[x] if seen[k] <= max(2, len(ids) // 3)} for x in ids}
     texts = {x: _plain_what(fidx[x][1]) for x in ids}
+    who = {x: re.sub(r"\s", "", fidx[x][1].get("who") or "") for x in ids}
+    when = {x: fidx[x][1].get("when") or "" for x in ids}
     link, pairs = set(), []
     for i, a in enumerate(ids):
         for b in ids[i + 1:]:
             if src[fidx[a][0]["id"]] == src[fidx[b][0]["id"]]:
                 continue
             t = SequenceMatcher(None, texts[a], texts[b]).ratio()
-            if (keys[a] & keys[b] and t >= MERGE_NUM_TEXT) or t >= MERGE_TEXT:
+            same_who = (who[a] and who[a] == who[b] and when[a] == when[b]
+                        and not fidx[a][1]["numbers"] and not fidx[b][1]["numbers"])
+            if ((keys[a] & keys[b] or same_who) and t >= MERGE_NUM_TEXT) or t >= MERGE_TEXT:
                 pairs.append((t + (0.5 if keys[a] & keys[b] else 0), a, b))
                 link |= {(a, b), (b, a)}
     where = {x: [x] for x in ids}
