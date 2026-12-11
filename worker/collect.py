@@ -1143,6 +1143,7 @@ def build_events(arts, stats, same=None):
         src = dict(zip((a["id"] for a in art_list), source_ids([(a["no"], a.get("title", "")) for a in art_list], same)))
         n_src = lambda g: len({src[fidx[x][0]["id"]] for x in g})
         if len(set(src.values())) >= 2 and not any(n_src(g) >= 2 for g in same_facts):   # 다른 출처끼리 안 묶음 (54절 · 57절 R74)
+            stats["sameCand"] = stats.get("sameCand", 0) + 1
             merged = merge_same(ids, fidx, src)
             if any(n_src(g) >= 2 for g in merged):
                 stats["sameMerged"] = stats.get("sameMerged", 0) + 1
@@ -1347,7 +1348,7 @@ def main():
             f"(모델 답에 든 사실 {stats.get('eventFactsCovered', 0)} / 전체 {stats.get('eventFacts', 0)}"
             + (f", 다시 물음 {stats['eventsRetried']}번" if stats.get("eventsRetried") else "")
             + (f", 같은 사실 묶음 나눔 {stats['sameSplit']}개 → 2곳 이상 줄 +{stats['sameSplitRows']}" if stats.get("sameSplit") else "")
-            + (f", 모델이 안 묶어 코드로 묶은 사건 {stats['sameMerged']}개" if stats.get("sameMerged") else "")
+            + f", R74 조건에 든 사건 {stats.get('sameCand', 0)}개 · 코드로 묶은 사건 {stats.get('sameMerged', 0)}개"
             + f", 모델 묶음 꼴 {dict(getattr(_event_groups, 'shape', {}))}"
             + f"){tok_since(t5)}")
         if blog_db is not None:
