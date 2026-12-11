@@ -1,0 +1,53 @@
+name: collect-us
+
+# 미국 모드 수집 (58 · 59절): worker/collect.py 를 MARKET=us 로. market "us" 곳만 돌고, 사실 · 사건만 만든다.
+# 글쓰기(write.py) · headlines · 시장 전망은 하지 않는다. 사실 · 사건은 articles_us · eventsets_us 에, 블로그 facts 문서에는 market "us".
+# 시작: 손으로(첫 회차) — 06:00 KST 화 ~ 토 예약은 Cloudflare trigger 배포 뒤(사용자 확인).
+on:
+  workflow_dispatch:
+    inputs:
+      max_fetch:
+        description: "본문을 받을 기사 수 (비우면 30)"
+        type: string
+        default: ""
+
+concurrency:
+  group: outlets      # collect · probe와 같은 줄
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  collect-us:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: worker/requirements.txt
+
+      - run: pip install -r worker/requirements.txt
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+
+      - name: 수집(미국)
+        working-directory: worker
+        run: python collect.py
+        env:
+          PYTHONUNBUFFERED: "1"
+          MARKET: us
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          MAX_FETCH: ${{ inputs.max_fetch || '30' }}
+          BLOG_PROJECT: ${{ vars.BLOG_PROJECT }}
+          BLOG_DATABASE: ${{ vars.BLOG_DATABASE }}

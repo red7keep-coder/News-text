@@ -48,6 +48,19 @@ HEADLINES_DAYS = 30        # 이보다 오래된 headlines 문서는 지운다
 FACTS_DOC_BYTES = 900_000  # facts 문서 하나 크기 (Firestore 1MB 한도에 여유를 둠)
 CARRY_HOURS = 24           # 이 기간 실행들의 사건 이름을 이어 쓴다 (11절 Q13)
 LIGHT = os.environ.get("LIGHT") == "1"
+# 58 · 59절 미국 모드: MARKET=us 회차는 market "us" 곳만 돌고, 사실 · 사건은 한국과 다른 컬렉션(_us)에 둔다
+# (write.py 가 가장 최근 eventsets 를 읽어 한국 글을 쓰므로 섞이면 안 된다). 글쓰기 · headlines · 시장 전망은 하지 않는다.
+MARKET = (os.environ.get("MARKET") or "kr").strip().lower()
+US = MARKET == "us"
+GRADE_RANK = {"primary": 3, "news": 2, "opinion": 1}     # 59절 덧붙임: news · primary 는 한 곳이어도, opinion 은 두 곳 이상
+RELAY = "relay"                                           # 다른 매체 기사를 다시 싣는 곳(Yahoo 등): 원래 매체를 따른다
+VIA = [("AP", 901, re.compile(r"\(AP\)|Associated Press")),              # R79: 다시 실은 통신사 기사는 그 통신사 한 출처로
+       ("Reuters", 902, re.compile(r"\(Reuters\)|Thomson Reuters")),
+       ("Bloomberg", 903, re.compile(r"\(Bloomberg\)|Bloomberg News"))]
+
+
+def coll(name):
+    return f"{name}_us" if US else name
 OUTLOOK_EXTRA = 10         # 시장 전망 기사를 본문 받기에 따로 더 넣을 수 (MAX_FETCH와 따로, 25절 Q25)
 LIGHT_FETCH = 20           # 가벼운 회차에 본문을 받을 기사 수 (2곳 이상 사건만, 31절 R39)
 DONE_HOURS = 36            # 이 기간에 사실을 뽑은 기사는 본문을 다시 받지 않는다 (31절 R41)
@@ -98,6 +111,38 @@ cat은 다음 분류 코드 중 하나: {cats}
 
 목록:
 {lines}
+"""
+
+PICK_PROMPT_US = """아래는 미국 언론사 기사 제목 목록입니다(영어). 한 줄 형식: 번호|언론사번호|제목
+미국 주식 투자 블로그의 사건별 사실 재료로 쓸 기사만 고르세요.
+
+고르는 것: 미국 증시(S&P 500 · 나스닥 · 다우)와 수급, 업종 · 산업 동향, 기업(실적 · 가이던스 · 투자 · 인수합병 · 신사업 · 소송 · 규제),
+연준 · 금리 · 물가 · 고용 · 경기지표, 재정 · 관세 · 무역 · 규제 정책, 원자재 · 달러 · 국채 금리,
+해외 사건 중 미국 시장이나 기업에 영향이 드러나는 것.
+빼는 것: 스포츠, 연예, 사건사고, 생활 · 건강, 시장 영향이 드러나지 않는 일반 정치, 인사 · 부고, 행사 홍보,
+사진 · 영상 안내, 칼럼 · 사설 · 의견 글, 종목 추천 · '사야 할 이유' 같은 글, 개인 재무 · 절세 · 은퇴 팁, 광고성 기사. 애매하면 빼세요.
+
+고른 기사마다 event에 그 기사가 다루는 사건 이름을 한국어로 붙이세요 (명사구 3 ~ 8단어, 회사 · 기관 이름은 흔히 쓰는 한국어 표기: 엔비디아 · 연준 · 애플).
+누구나 아는 인물(트럼프 · 파월 · 젠슨 황 · 일론 머스크 · 베센트 등)은 이름만 쓰고 직위 · 직함을 붙이지 마세요.
+다른 언론사가 같은 사건을 썼으면 반드시 똑같은 event 이름을 쓰세요.
+cat은 다음 분류 코드 중 하나: {cats}
+
+{dirs_rule}JSON만 답하세요: {{"keep":[{{"i":번호,"event":"사건 이름","cat":"코드"{dirs_json}}}]}}
+
+목록:
+{lines}
+"""
+
+# 미국 회차 ④ 사실 뽑기 앞에 붙이는 말 (58절 R76 · R80). 중괄호를 쓰지 않는다(FACTS_PROMPT.format 뒤에 붙임)
+US_FACTS_NOTE = """[미국 기사] 기사는 영어입니다. 사실은 한국어로 씁니다.
+- what · who · sector · quote.title · quote.venue는 한국어로 쓰세요. 회사 · 기관 · 인물 이름은 흔히 쓰는 한국어 표기(엔비디아 · 연준 · 노동부 · 파월).
+- quote.text만 기사 영어 원문 글자 그대로 옮깁니다. quote.speaker는 한국어 표기 이름.
+- numbers.value는 기사에 적힌 숫자 글자 그대로 씁니다. 예: "$1.2 billion" → value "1.2", unit "billion USD" / "3.7%" → "3.7", "%" / "25 basis points" → "25", "bp".
+  계산 · 환산하지 마세요. what 문장 안에서만 한국어 단위로 바꿔 씁니다(1.2 billion 달러 → 12억 달러).
+- stocks.code에는 미국 종목 티커(예: NVDA)를 넣으세요.
+- 아래 규칙 중 '한국 사람 이름' 규칙은 미국 기사에는 쓰지 않습니다. 사람은 '소속 이름 직함'으로 씁니다(누구나 아는 인물은 아래 규칙대로 이름 + 직함).
+- outlooks는 언제나 빈 배열로 두세요.
+
 """
 
 # 38 · 39절 대상별 방향 (R61 중립은 적지 않고 R62 짧은 꼴 — 출력을 줄여 고르기 답이 잘리지 않게)
@@ -331,13 +376,14 @@ def pick(cands, stats):
     for s in range(0, len(cands), TITLE_CHUNK):
         chunk = cands[s:s + TITLE_CHUNK]
         lines = "\n".join(f"{k}|{c['no']:02d}|{c['title']}" for k, c in enumerate(chunk))
-        prompt = PICK_PROMPT.format(cats=CAT_TEXT, lines=lines, dirs_rule=DIRS_RULE, dirs_json=DIRS_JSON)
+        tmpl = PICK_PROMPT_US if US else PICK_PROMPT     # 미국 회차는 headlines 를 쓰지 않아 방향(d)을 묻지 않는다
+        prompt = tmpl.format(cats=CAT_TEXT, lines=lines, dirs_rule="" if US else DIRS_RULE, dirs_json="" if US else DIRS_JSON)
         try:
             got = _pick_rows(chunk, llm.generate_json(prompt, max_out=PICK_MAX_OUT))
         except llm.LLMError as e:                      # 38절 개선안 ③: dirs 때문에 고르기가 실패하지 않게 — dirs 없이 한 번 더
             log(f"   대상별 방향 빠짐(답 깨짐: {e}) → 방향 없이 다시 묻습니다")
             stats["pickNoDirs"] = stats.get("pickNoDirs", 0) + 1
-            prompt = PICK_PROMPT.format(cats=CAT_TEXT, lines=lines, dirs_rule="", dirs_json="")
+            prompt = tmpl.format(cats=CAT_TEXT, lines=lines, dirs_rule="", dirs_json="")
             got = _pick_rows(chunk, llm.generate_json(prompt, max_out=PICK_MAX_OUT))
         for _ in range(PICK_EMPTY_RETRY):
             if got or len(chunk) < PICK_EMPTY_MIN:
@@ -346,7 +392,7 @@ def pick(cands, stats):
             if '"d":' in prompt:                       # 39절 R64: 빈 답(PICK_EMPTY)도 방향 없는 예전 프롬프트로 다시 묻는다
                 log(f"   대상별 방향 빠짐(답 비어 있음) → 방향 없이 다시 묻습니다")
                 stats["pickNoDirs"] = stats.get("pickNoDirs", 0) + 1
-                prompt = PICK_PROMPT.format(cats=CAT_TEXT, lines=lines, dirs_rule="", dirs_json="")
+                prompt = tmpl.format(cats=CAT_TEXT, lines=lines, dirs_rule="", dirs_json="")
             got = _pick_rows(chunk, llm.generate_json(prompt, max_out=PICK_MAX_OUT))
         if not got and len(chunk) >= PICK_EMPTY_MIN:
             stats["pickEmpty"] = stats.get("pickEmpty", 0) + 1
@@ -548,7 +594,7 @@ def _row_kind(f):
 def _blog_rows(rows):
     """블로그로 보낼 사실 줄 (41절 R66): 2곳 이상이 전한 줄을 BLOG_FACT_ROWS까지(많이 전한 순으로 고름),
     맨 앞은 가장 많이 전한 줄(무슨 일), 나머지는 숫자 → 발언 → 다음 일정 순. 2곳 이상 줄이 없으면 예전처럼 줄을 그대로(앞 몇 개)."""
-    multi = [r for r in rows if r["sources"] >= 2]
+    multi = [r for r in rows if (r["eligible"] if US else r["sources"] >= 2)]   # 미국: 등급 규칙(59절)
     pool = sorted(multi or rows, key=lambda r: -r["sources"])[:BLOG_FACT_ROWS]
     if pool:
         head, rest = pool[0], pool[1:]
@@ -576,6 +622,10 @@ def blog_event(ev, post=""):
                       "quote": _blog_quote(names.scrub_quote(f.get("quote"), ppl)), "stocks": f["stocks"], "sector": f["sector"],
                       "cat": f["cat"], "direction": f["direction"], "stage": f["stage"], "origin": f["origin"],
                       "sources": f.get("sources", 1), "_kind": _row_kind(f)})
+        if US:                                          # 59절 덧붙임: 사실마다 보도 곳 이름 · 등급, 실을 수 있는지
+            grade = max((x.get("grade", "") for x in g), key=lambda v: GRADE_RANK.get(v, 0))
+            facts[-1].update(grade=grade, outlets=sorted({x.get("oname", "") for x in g if x.get("oname")}),
+                             eligible=GRADE_RANK.get(grade, 0) >= 2 or facts[-1]["sources"] >= 2)
     facts = _blog_rows(facts)
     stocks, info = Counter(), {}
     for f in ev["facts"]:
@@ -607,7 +657,7 @@ def write_facts(blog_db, run_id, events, copied_dropped, now, links=None):
     for n, chunk in enumerate(parts, 1):
         batch.set(blog_db.collection("facts").document(f"{run_id}-{n}"), {
             "run": str(run_id), "part": n, "parts": len(parts), "createdAt": now, "version": 1,
-            "count": len(chunk), "copiedDropped": copied_dropped, "events": chunk})
+            "count": len(chunk), "copiedDropped": copied_dropped, "events": chunk, **({"market": "us"} if US else {})})
     batch.commit()
     return len(rows), len(parts)
 
@@ -685,6 +735,18 @@ def fetch_all(chosen, hosts, stats):
     return texts
 
 
+def tag_sources(chosen, texts, grades, onames):
+    """59절 · R79 (미국 회차): 기사마다 등급(grade) · 보도 곳 이름(oname) · 독립 출처 번호(srcNo)를 붙인다.
+    다시 싣는 곳(grade relay)은 본문 머리에 통신사 표시가 있으면 그 통신사(news, 출처 번호 하나로), 없으면 opinion."""
+    for c in chosen:
+        g, name, src = grades.get(c["no"], "") or "news", onames.get(c["no"], ""), c["no"]
+        if g == RELAY:
+            head = (texts.get(c["id"]) or "")[:800]
+            hit = next(((v, n) for v, n, rx in VIA if rx.search(head)), None)
+            g, name, src = ("news", hit[0], hit[1]) if hit else ("opinion", name, src)
+        c.update(grade=g, oname=name, srcNo=src)
+
+
 # ---------- ④ 사실 ----------
 
 # 모델이 한글 사이에 한자를 섞어 쓰는 경우 (29절: '금감원 관계者' → 익명 검사를 빠져나감). 사실 칸만 고친다 — 발언 글자는 본문과 맞춰 보므로 그대로
@@ -711,7 +773,7 @@ def _clean_fact(f):
                          "unit": str(n.get("unit") or "")[:20],
                          "kind": n.get("kind") if n.get("kind") in ("발표", "예상", "기타") else "기타"})
     stocks = [{"name": str(s.get("name") or "")[:40],
-               "code": s.get("code") if re.fullmatch(r"\d{6}", str(s.get("code") or "")) else ""}
+               "code": s.get("code") if re.fullmatch(r"[A-Z]{1,5}(?:\.[A-Z])?" if US else r"\d{6}", str(s.get("code") or "")) else ""}
               for s in (f.get("stocks") or []) if isinstance(s, dict) and s.get("name")]
     people = [{"name": ko(p["name"]).strip()[:40], "org": ko(p.get("org")).strip()[:60],
                "title": ko(p.get("title")).strip()[:60], "foreign": p.get("foreign") is True}
@@ -744,6 +806,15 @@ def fix_when(when, ts):
     if near(fixed) and not near(got):
         return f"{pub.year}" + when[4:]
     return when
+
+
+def num_in(value, body):
+    """숫자 글자가 본문에 그대로 있나 (쉼표 · 띄어쓰기 무시, 앞뒤가 다른 숫자에 붙지 않게). 미국 회차 원문 대조(59절)."""
+    v = re.sub(r"[\s,$]", "", str(value or ""))
+    if not re.search(r"\d", v):
+        return True                            # 숫자 글자가 없는 값(예: '두 배')은 대조하지 않는다
+    b = re.sub(r"(?<=\d),(?=\d{3})", "", body)
+    return bool(re.search(rf"(?<![\d.]){re.escape(v)}(?![\d]|\.\d)", b))
 
 
 def copied(what, text, n=25):
@@ -890,7 +961,9 @@ def extract_facts(chosen, texts, stats):
             when = datetime.fromtimestamp(c["ts"], KST).strftime("%Y-%m-%d %H:%M") if c["ts"] else "모름"
             parts.append(f"=== id: {c['id']} | 언론사 {c['no']:02d} | 게시 {when} ===\n제목: {c['title']}\n{texts[c['id']]}")
         try:
-            out = llm.generate_json(FACTS_PROMPT.format(cats=CAT_TEXT, count_rule=number_style.RULE_KO[2:], articles="\n\n".join(parts)), max_out=16384)
+            out = llm.generate_json((US_FACTS_NOTE if US else "")
+                                    + FACTS_PROMPT.format(cats=CAT_TEXT, count_rule=number_style.RULE_KO[2:], articles="\n\n".join(parts)),
+                                    max_out=16384)
         except llm.LLMError:
             stats["factBatchesFailed"] += 1
             continue
@@ -917,6 +990,13 @@ def extract_facts(chosen, texts, stats):
                     f["quote"] = check_quote(f["quote"], texts[c["id"]])
                     stats["quotes"] += 1
                     stats["quotesUnverified"] += not f["quote"]["verified"]
+                if US and f["numbers"]:                # 59절: 원문 숫자 대조 — 본문에 없는 숫자는 빼고, 숫자가 모두 없으면 사실을 뺀다
+                    ok = [n for n in f["numbers"] if num_in(n["value"], texts[c["id"]])]
+                    stats["numsUnverified"] = stats.get("numsUnverified", 0) + len(f["numbers"]) - len(ok)
+                    if not ok:
+                        stats["factsNumDropped"] = stats.get("factsNumDropped", 0) + 1
+                        continue
+                    f["numbers"] = ok
                 if copied(f["what"], texts[c["id"]]):
                     f["copied"] = True          # 기사 문장과 겹침. 글에 쓰지 않는다 (받는 쪽이 거름)
                     stats["copiedFacts"] += 1
@@ -1147,7 +1227,8 @@ def build_events(arts, stats, same=None):
         ids = [x for g in same_facts for x in g]
         outlets = sorted({fidx[x][0]["no"] for x in ids})
         art_list = list({fidx[x][0]["id"]: fidx[x][0] for x in ids}.values())
-        src = dict(zip((a["id"] for a in art_list), source_ids([(a["no"], a.get("title", "")) for a in art_list], same)))
+        src = dict(zip((a["id"] for a in art_list),
+                       source_ids([(a.get("srcNo") or a["no"], a.get("title", "")) for a in art_list], same)))
         n_src = lambda g: len({src[fidx[x][0]["id"]] for x in g})
         if len(set(src.values())) >= 2 and not any(n_src(g) >= 2 for g in same_facts):   # 다른 출처끼리 안 묶음 (54절 · 57절 R74)
             stats["sameCand"] = stats.get("sameCand", 0) + 1
@@ -1186,6 +1267,7 @@ def build_events(arts, stats, same=None):
         fact_rows = []
         for k, g in enumerate(same_facts):               # 같은 사실 묶음마다 실은 곳(독립 출처) 수
             fact_rows += [dict(fidx[x][1], no=fidx[x][0]["no"], article=fidx[x][0]["id"], group=k, sources=n_src(g),
+                               grade=fidx[x][0].get("grade", ""), oname=fidx[x][0].get("oname", ""),
                                ahead=_ahead(fidx[x][1].get("when"), fidx[x][0].get("publishedAt")))
                           for x in g]
         events.append({
@@ -1219,10 +1301,15 @@ def main():
                if os.environ.get("BLOG_PROJECT") else None)
     now = datetime.now(timezone.utc)
     run_id = os.environ.get("GITHUB_RUN_ID") or now.strftime("local-%Y%m%d%H%M%S")
-    stats = {"listed": {}, "blockedList": [], "noFeed": [], "errorList": {}, "listNotes": {}, "stage": "목록", "light": LIGHT}
+    stats = {"listed": {}, "blockedList": [], "noFeed": [], "errorList": {}, "listNotes": {}, "stage": "목록", "light": LIGHT,
+             "market": MARKET}
     run_ref = db.collection("runs").document(str(run_id))
+    if US:                                                # 58절 R76 · R80: 영어 요청 머리, 한국인 이름 숨김 끄기
+        net.session.headers["Accept-Language"] = "en-US,en;q=0.9"
+        names.HIDE = False
     try:
-        outlets = sorted((d.to_dict() for d in db.collection("outlets").stream() if d.to_dict().get("enabled", True)),
+        outlets = sorted((o for o in (d.to_dict() for d in db.collection("outlets").stream())   # 시장 칸이 없으면 한국
+                          if o.get("enabled", True) and (o.get("market") or "kr") == MARKET),
                          key=lambda o: o["no"])
         hosts = {o["no"]: o["host"] for o in outlets}
         same = {o["no"]: int(o["sameSource"]) for o in outlets if o.get("sameSource")}   # 같은 출처로 셀 언론사
@@ -1249,7 +1336,7 @@ def main():
         stats["stage"] = "고르기"
         t2 = tok_snap()
         prev = []
-        for d in db.collection("eventnames").where(
+        for d in db.collection(coll("eventnames")).where(
                 filter=FieldFilter("createdAt", ">=", now - timedelta(hours=CARRY_HOURS))).stream():
             prev += [(names.famous_plain(x[0]), x[1]) for x in d.to_dict().get("names", [])   # 36절 R53: 12-02 전 이름도
                      if isinstance(x, list) and len(x) == 2]
@@ -1257,12 +1344,12 @@ def main():
         pairs = {}
         for c in kept:
             pairs.setdefault(norm_label(c["event"]), [c["event"], c["title"][:60]])
-        db.collection("eventnames").document(str(run_id)).set({"createdAt": now, "light": LIGHT, "names": list(pairs.values())})
-        done = {d.id for d in db.collection("articles").where(          # 31절 R41: 사실을 이미 뽑은 기사
+        db.collection(coll("eventnames")).document(str(run_id)).set({"createdAt": now, "light": LIGHT, "names": list(pairs.values())})
+        done = {d.id for d in db.collection(coll("articles")).where(          # 31절 R41: 사실을 이미 뽑은 기사
             filter=FieldFilter("extractedAt", ">=", now - timedelta(hours=DONE_HOURS))).select(["extractedAt"]).stream()}
         stats["skippedDone"] = sum(1 for c in kept if c["id"] in done)
         chosen, multi = choose(kept, LIGHT_FETCH if LIGHT else MAX_FETCH, same, multi_only=LIGHT, done=done)
-        extra = [] if LIGHT else pick_outlooks([c for c in kept if c["id"] not in done], chosen, OUTLOOK_EXTRA)   # 시장 전망 기사 몫 (25절)
+        extra = [] if (LIGHT or US) else pick_outlooks([c for c in kept if c["id"] not in done], chosen, OUTLOOK_EXTRA)   # 시장 전망 기사 몫 (25절)
         stats["outlookTitles"] = sum(1 for c in kept if outlook_title(c["title"]))
         stats["outlookExtra"] = len(extra)
         chosen = chosen + extra
@@ -1278,7 +1365,7 @@ def main():
         if sizes:
             log(sizes)
         out_names = {o["no"]: o.get("name", "") for o in outlets}
-        if blog_db is not None:
+        if blog_db is not None and not US:                # 미국 회차는 headlines 를 쓰지 않는다(58절: 사실 · 사건만)
             try:
                 items = headline_items(kept, out_names, now, stats=stats)
                 n = write_headlines(blog_db, run_id, items, now, LIGHT)
@@ -1303,6 +1390,8 @@ def main():
         # ③ 받기
         stats["stage"] = "받기"
         texts = fetch_all(chosen, hosts, stats)
+        if US:
+            tag_sources(chosen, texts, {o["no"]: o.get("grade", "") for o in outlets}, out_names)
         log(f"③ 받기: 성공 {stats['fetched']}건, 실패 {stats['fetchFailed']}건, 막힌 언론사 {len(stats['blockedFetch'])}곳, "
             f"본문 평균 {sum(map(len, texts.values())) // max(1, len(texts)):,}자")
 
@@ -1313,7 +1402,9 @@ def main():
         log(f"④ 사실: 사실 {stats['facts']}개 (기사 문장과 겹친 줄 {stats['copiedFacts']}개, 실패한 묶음 {stats['factBatchesFailed']}개, "
             f"발언 {stats['quotes']}개 중 본문에 없음 {stats['quotesUnverified']}개, "
             f"전망 {stats['outlooks']}개 중 숫자가 본문에 없음 {stats['outlooksUnverified']}개"
-            f"{', 때 연도 고침 ' + str(stats['whenFixed']) + '개' if stats.get('whenFixed') else ''}){tok_since(t4)}")
+            f"{', 때 연도 고침 ' + str(stats['whenFixed']) + '개' if stats.get('whenFixed') else ''}"
+            + (f", 원문에 없는 숫자 {stats.get('numsUnverified', 0)}개 뺌 · 숫자가 모두 없어 뺀 사실 {stats.get('factsNumDropped', 0)}개"
+               if US else "") + f"){tok_since(t4)}")
         if blog_db is not None and stats.get("headlines") is not None:   # 본문을 받은 기사에는 종목을 붙여 다시 쓴다
             stocks = {}
             for c in chosen:
@@ -1335,9 +1426,11 @@ def main():
                    "fetch": c.get("fetch", {}), "facts": c.get("facts", []), "factCount": len(c.get("facts", [])),
                    "outlooks": c.get("outlooks", []),
                    "model": ",".join(llm.MODELS)}
+            if US:
+                doc.update(market="us", grade=c.get("grade", ""), oname=c.get("oname", ""), srcNo=c.get("srcNo", c["no"]))
             if "facts" in c:
                 doc["extractedAt"] = now
-            batch.set(db.collection("articles").document(c["id"]), doc)
+            batch.set(db.collection(coll("articles")).document(c["id"]), doc)
         batch.commit()
 
         # ⑤ 사건 (지난 실행의 사실까지 함께)
@@ -1345,9 +1438,9 @@ def main():
         t5 = tok_snap()
         since = now - timedelta(hours=EVENT_HOURS)
         arts = [dict(d.to_dict(), id=d.id) for d in
-                db.collection("articles").where(filter=FieldFilter("extractedAt", ">=", since)).stream()]
+                db.collection(coll("articles")).where(filter=FieldFilter("extractedAt", ">=", since)).stream()]
         events = build_events(arts, stats, same)
-        db.collection("eventsets").document(str(run_id)).set({
+        db.collection(coll("eventsets")).document(str(run_id)).set({
             "createdAt": now, "since": since, "articles": len(arts), "events": events,
             "edition": now.astimezone(KST).strftime("%Y-%m-%d %H시"),
         })
@@ -1360,8 +1453,8 @@ def main():
             + f"){tok_since(t5)}")
         if blog_db is not None:
             try:
-                posts = links_mod.recent_posts(db, blog_db, now)        # 28절 R37: 지난 36시간 글
-                links = links_mod.assign(events, posts)
+                posts = [] if US else links_mod.recent_posts(db, blog_db, now)        # 28절 R37: 지난 36시간 글 (미국은 글 없음)
+                links = links_mod.assign(events, posts) if posts else {}
                 stats["factsLinked"] = len(links)
                 n, parts = write_facts(blog_db, run_id, events, stats.get("copiedDropped", 0), now, links)
                 stats["blogFacts"] = n
@@ -1370,15 +1463,16 @@ def main():
                 log(f"   3곳 이상 사건 {b['big']}개: 2곳 이상 사실 줄 1줄 이하 {b['oneLine']}개 · 보통 {b['median']}줄 · 가장 많은 {b['max']}줄")
             except Exception as e:                        # 블로그 저장소가 안 돼도 수집은 이어 간다
                 log(f"   블로그 사건별 사실을 못 씀 ({type(e).__name__})")
-            try:                                          # 시장 전망 (25절 R34, 지난 EVENT_HOURS 기사로 출처를 센다)
-                items = build_outlooks(arts, same)
-                parts = write_outlooks(blog_db, run_id, items, now)
-                stats["blogOutlooks"] = len(items)
-                log(f"   블로그 시장 전망: {len(items)}건(본문 확인 {sum(1 for x in items if x['verified'])}건, "
-                    f"두 곳 이상 {sum(1 for x in items if x['sources'] >= 2)}건) → 문서 {parts}개, "
-                    f"오래된 문서 {prune_headlines(blog_db, now, 'outlooks')}개 지움")
-            except Exception as e:
-                log(f"   블로그 시장 전망을 못 씀 ({type(e).__name__})")
+            if not US:                                    # 미국 회차는 시장 전망을 쓰지 않는다
+                try:                                          # 시장 전망 (25절 R34, 지난 EVENT_HOURS 기사로 출처를 센다)
+                    items = build_outlooks(arts, same)
+                    parts = write_outlooks(blog_db, run_id, items, now)
+                    stats["blogOutlooks"] = len(items)
+                    log(f"   블로그 시장 전망: {len(items)}건(본문 확인 {sum(1 for x in items if x['verified'])}건, "
+                        f"두 곳 이상 {sum(1 for x in items if x['sources'] >= 2)}건) → 문서 {parts}개, "
+                        f"오래된 문서 {prune_headlines(blog_db, now, 'outlooks')}개 지움")
+                except Exception as e:
+                    log(f"   블로그 시장 전망을 못 씀 ({type(e).__name__})")
         stats["stage"] = "끝"
     except llm.LLMError as e:
         stats["llmError"] = str(e)
@@ -1390,7 +1484,7 @@ def main():
                         "tokensIn": llm.stats["tokensIn"], "tokensOut": llm.stats["tokensOut"]}
         stats["startedAt"], stats["finishedAt"] = now, datetime.now(timezone.utc)
         run_ref.set(stats)
-        log(f"끝난 시각 {datetime.now(KST):%H:%M} KST" + (" (가벼운 회차)" if LIGHT else "") + " · "
+        log(f"끝난 시각 {datetime.now(KST):%H:%M} KST" + (" (가벼운 회차)" if LIGHT else "") + (" (미국 회차)" if US else "") + " · "
             f"사이트 요청 {net.stats['requests']}번, Gemini 호출 {llm.stats['calls']}번 {llm.stats['byModel']}"
             + (f", 오류 {llm.stats['errors']}" if llm.stats["errors"] else ""))
 

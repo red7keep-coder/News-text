@@ -1,6 +1,8 @@
 """언론사 등록 (58절 R75 · 손으로만): workflow 입력으로 받은 목록을 Firestore `outlets`에 넣는다.
 
 - 입력 ITEMS: "번호=호스트" 를 쉼표로 잇는다 (예: 101=example.com,102=example.org). 코드 · 로그에 이름 · 주소를 두지 않는다.
+  뒤에 '|이름|등급|on 또는 off' 를 붙일 수 있다 (예: 105=example.com|Example|news|on, 59절 등급 news · primary · opinion · relay).
+  이름에 쉼표 · 띄어쓰기는 쓰지 않는다(띄어쓰기는 _ 로, 넣을 때 띄어쓰기로 바꾼다).
 - MARKET(us 등)을 `market` 칸에 적고 `enabled: false` 로 넣는다 — 켜기 전에는 collect 회차가 읽지 않는다(enabled 기본값 True 이므로 꼭 false).
 - 이미 있는 번호는 같은 시장일 때만 host 를 고친다. 다른 시장(한국 곳 등)이면 건드리지 않고 건너뛴다.
 - 로그에는 번호와 결과만 찍는다.
@@ -16,11 +18,20 @@ def parse(items):
     for part in re.split(r"[,\s]+", items.strip()):
         if not part:
             continue
-        no, _, host = part.partition("=")
+        no, _, rest = part.partition("=")
+        host, name, grade, on = (rest.split("|") + ["", "", ""])[:4]
         host = host.strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
-        if not no.strip().isdigit() or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host):
-            raise SystemExit("입력 꼴이 틀림 — '번호=호스트'를 쉼표로 이어 주세요")
-        out.append((int(no), host))
+        if (not no.strip().isdigit() or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host)
+                or grade not in ("", "news", "primary", "opinion", "relay") or on not in ("", "on", "off")):
+            raise SystemExit("입력 꼴이 틀림 — '번호=호스트[|이름|등급|on·off]'를 쉼표로 이어 주세요")
+        extra = {}
+        if name:
+            extra["name"] = name.replace("_", " ")
+        if grade:
+            extra["grade"] = grade
+        if on:
+            extra["enabled"] = on == "on"
+        out.append((int(no), host, extra))
     return out
 
 
@@ -31,7 +42,7 @@ def main():
     rows = parse(os.environ.get("ITEMS", ""))
     db = firestore.Client(project=os.environ["GCP_PROJECT"])
     done = {"새로": 0, "고침": 0, "건너뜀": 0}
-    for no, host in rows:
+    for no, host, extra in rows:
         ref = db.collection("outlets").document(f"{no:02d}")
         snap = ref.get()
         if snap.exists:
@@ -40,11 +51,11 @@ def main():
                 print(f"언론사 {no:02d}: 다른 시장 곳이라 건너뜀", flush=True)
                 done["건너뜀"] += 1
                 continue
-            ref.update({"host": host})
-            print(f"언론사 {no:02d}: 고침", flush=True)
+            ref.update({"host": host, **extra})
+            print(f"언론사 {no:02d}: 고침({' · '.join(sorted(extra)) or 'host'})", flush=True)
             done["고침"] += 1
         else:
-            ref.set({"no": no, "host": host, "market": market, "enabled": False})
+            ref.set({"no": no, "host": host, "market": market, "enabled": False, **extra})
             print(f"언론사 {no:02d}: 새로 넣음(꺼 둠)", flush=True)
             done["새로"] += 1
     print("끝. " + ", ".join(f"{k} {v}" for k, v in done.items()), flush=True)

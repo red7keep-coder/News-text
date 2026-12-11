@@ -132,9 +132,12 @@ def is_vip(p):
     return bool(VIP_TITLE.search(role)) and not NOT_VIP.search(role)
 
 
+HIDE = True        # 58절 R80: 미국 회차(collect MARKET=us)는 False — 한국인 숨김 규칙을 쓰지 않는다
+
+
 def is_hidden(p):
     """이름을 쓰면 안 되는 한국 사람인가 (한글 이름, 띄어쓰기 빼고 2 ~ 4자, 세 부류가 아님)."""
-    return (not p["foreign"] and bool(KO_NAME.fullmatch(p["name"].replace(" ", ""))) and not is_vip(p)
+    return HIDE and (not p["foreign"] and bool(KO_NAME.fullmatch(p["name"].replace(" ", ""))) and not is_vip(p)
             and not is_famous(p["name"]))                    # 김정은 등 누구나 아는 인물은 이름을 쓴다 (R53)
 
 
