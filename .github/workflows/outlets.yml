@@ -1,0 +1,52 @@
+name: outlets
+
+# 언론사 등록 (58절 R75): 손으로만 돌린다. 입력 목록을 Firestore outlets 에 꺼 둔 채(enabled false) 넣는다 (worker/outlets_add.py).
+# 이름 · 주소는 입력으로만 받고 저장소 · 로그에 두지 않는다. 로그에는 번호와 결과만.
+on:
+  workflow_dispatch:
+    inputs:
+      market:
+        description: "시장 (us 등)"
+        type: string
+        default: "us"
+      items:
+        description: "번호=호스트 를 쉼표로 (예: 101=example.com,102=example.org)"
+        type: string
+        required: true
+
+concurrency:
+  group: outlets
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  outlets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: worker/requirements.txt
+
+      - run: pip install -r worker/requirements.txt
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+
+      - name: 등록
+        working-directory: worker
+        run: python outlets_add.py
+        env:
+          PYTHONUNBUFFERED: "1"
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+          MARKET: ${{ inputs.market }}
+          ITEMS: ${{ inputs.items }}
