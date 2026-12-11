@@ -61,8 +61,13 @@ def summary_line(r):
     avg = f", 본문 평균 {sum(a['textChars'] for a in ok) // len(ok):,}자" if ok else ""
     how = sorted({a.get("bodyFrom") for a in ok if a.get("bodyFrom")})
     how = f"({'·'.join(how)})" if how else ""
+    # 12-11 (58절 Q46): 막힌 곳의 응답 코드 · 목록 메모(주소 없음)도 찍는다. 200 막힘 = 차단 화면
+    why = ""
+    if r["verdict"] != "쓸 수 있음":
+        codes = [str(a.get("status", "-")) for a in arts if a.get("verdict") != "본문 받음"]
+        why = (f" [응답 {'·'.join(codes)}]" if codes else "") + (f" [{' / '.join(r['notes'])}]" if r.get("notes") else "")
     return (f"언론사 {r['no']:02d}: robots {r['robotsStatus']}, 찾기 {r.get('foundTotal', 0)}건, "
-            f"받기 {len(ok)}/{len(arts)}{how}{avg} → {r['verdict']}")
+            f"받기 {len(ok)}/{len(arts)}{how}{avg} → {r['verdict']}{why}")
 
 
 def main():
