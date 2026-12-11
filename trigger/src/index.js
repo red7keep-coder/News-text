@@ -14,7 +14,9 @@ const DAY_MIN = 24 * 60;
 //   11:50 가벼운 → 블로그 12:40 받기 (46절)
 //   15:45 가벼운 → 15:30 장 마감 기사, 16:12 전에 끝 → 블로그 16:15 받기 · 저녁 시황 1차(16:40)
 //   17:30 정기 (장 마감 뒤, 25분 안팎) → 블로그 18:20 받기
+//   06:00 미국 (58절 R78 · 59절, 미국 장 마감 뒤) — 한국 화 ~ 토만(days, 0 = 일), 20분 안팎이라 07:00 정기 전에 끝
 const SLOTS = [
+  { at: 6 * 60, workflow: "collect-us.yml", weekdays: false, days: [2, 3, 4, 5, 6] },
   { at: 7 * 60, workflow: "collect.yml", weekdays: false },
   { at: 11 * 60 + 50, workflow: "headlines.yml", weekdays: true },
   { at: 15 * 60 + 45, workflow: "headlines.yml", weekdays: true },
@@ -27,7 +29,7 @@ export function dueWorkflows(date) {
   const wd = kst.getUTCDay(); // 0 = 일 · 6 = 토
   const weekday = wd !== 0 && wd !== 6;
   const m = (kst.getUTCHours() * 60 + kst.getUTCMinutes()) % DAY_MIN;
-  return SLOTS.filter((s) => s.at === m && (weekday || !s.weekdays)).map((s) => s.workflow);
+  return SLOTS.filter((s) => s.at === m && (weekday || !s.weekdays) && (!s.days || s.days.includes(wd))).map((s) => s.workflow);
 }
 
 async function dispatch(token, repo, workflow) {
