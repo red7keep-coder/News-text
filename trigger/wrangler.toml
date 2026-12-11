@@ -10,7 +10,7 @@ workers_dev = false   # HTTP 주소 없음 — cron으로만 돈다
 # UTC (KST = UTC + 9, 서머타임 없음). 회차 시각에만 깬다 — 로그 한 줄이 회차 하나 (12-09, 1분마다 깨던 것을 바꿈).
 # 시각을 바꾸면 src/index.js 의 SLOTS 도 같이 바꾼다 (걸 workflow 는 SLOTS 가 정한다).
 crons = [
-  "0 21 * * *",         # 06:00 KST — 미국(화 ~ 토만, 요일은 src/index.js SLOTS 의 days)
+  "0 21 * * *",         # 06:00 KST 매일 — 미국
   "0 22 * * *",         # 07:00 KST 매일 — 정기
   "50 2 * * MON-FRI",   # 11:50 KST 평일 — 가벼운
   "45 6 * * MON-FRI",   # 15:45 KST 평일 — 가벼운

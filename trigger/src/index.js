@@ -14,9 +14,10 @@ const DAY_MIN = 24 * 60;
 //   11:50 가벼운 → 블로그 12:40 받기 (46절)
 //   15:45 가벼운 → 15:30 장 마감 기사, 16:12 전에 끝 → 블로그 16:15 받기 · 저녁 시황 1차(16:40)
 //   17:30 정기 (장 마감 뒤, 25분 안팎) → 블로그 18:20 받기
-//   06:00 미국 (58절 R78 · 59절, 미국 장 마감 뒤) — 한국 화 ~ 토만(days, 0 = 일), 20분 안팎이라 07:00 정기 전에 끝
+//   06:00 미국 (58절 R78 · 59절, 미국 장 마감 뒤) — 매일(사용자 12-11: 주말에도 기사는 나온다), 20분 안팎이라 07:00 정기 전에 끝
+//   days = 그 요일만(0 = 일, 한국 시각). 지금은 쓰는 회차 없음
 const SLOTS = [
-  { at: 6 * 60, workflow: "collect-us.yml", weekdays: false, days: [2, 3, 4, 5, 6] },
+  { at: 6 * 60, workflow: "collect-us.yml", weekdays: false },
   { at: 7 * 60, workflow: "collect.yml", weekdays: false },
   { at: 11 * 60 + 50, workflow: "headlines.yml", weekdays: true },
   { at: 15 * 60 + 45, workflow: "headlines.yml", weekdays: true },
