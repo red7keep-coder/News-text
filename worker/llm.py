@@ -1,7 +1,8 @@
 """Gemini 호출 (REST). 텍스트를 넣고 JSON 하나를 받는다.
 
 - 키는 이 수집기의 GEMINI_API_KEY 하나만 쓴다. 키를 더 받거나 돌려 쓰지 않는다 (시작-안내 6절).
-- 모델은 GEMINI_MODELS 순서대로. 첫 모델이 404 · 429(한도) · 5xx 두 번이면 다음 모델로 (3.5 lite와 3.1 lite는 한도를 따로 센다).
+- 모델은 GEMINI_MODELS 순서대로. 첫 모델이 404 · 429(한도) · 5xx 두 번 · JSON 깨짐 두 번이면 다음 모델로 (3.5 lite와 3.1 lite는 한도를 따로 센다).
+- JSON이 깨지면 다시 물을 때 temperature 를 조금 올린다 (temperature 0 이면 같은 깨진 답이 되풀이되기 쉽다). 예비 모델은 처음 temperature 로 시작한다.
 - 공개 로그에는 응답 코드 · 호출 수만 남긴다. 입력문 · 응답 원문 · 오류 본문은 찍지 않는다 (입력에 기사 본문이 들어간다).
 """
 import json
@@ -16,6 +17,9 @@ MODELS = [m.strip() for m in (os.environ.get("GEMINI_MODELS") or "gemini-3.5-fla
           if m.strip()]   # 저장소 변수가 비어 있으면 빈 문자열로 들어오므로 'or'로 기본값
 GAP = 4.5               # 분당 15회 한도 → 4초 남짓 간격
 ATTEMPTS = 4
+BAD_JSON_SWITCH = 2     # JSON 깨짐이 이만큼이면 예비 모델로 (예비 모델이 있을 때)
+BAD_JSON_STEP = 0.2     # JSON 깨짐 한 번마다 다시 물을 때 올리는 temperature
+BAD_JSON_MAX_TEMP = 0.6
 TIMEOUT = 180
 stats = {"calls": 0, "byModel": {}, "errors": {}, "tokensIn": 0, "tokensOut": 0}   # 토큰: 답 받은 호출의 usageMetadata 합 (29절 Q27)
 _last = 0.0
@@ -106,8 +110,12 @@ def generate_json(prompt, max_out=8192, models=None, gap=GAP, temperature=0, att
 
 def _with_model(model, prompt, max_out, has_next, gap=GAP, temperature=0, attempts=ATTEMPTS):
     last = ""
+    bad = 0                                        # 이 모델에서 JSON 깨짐 횟수
     for attempt in range(1, attempts + 1):
-        code, text, finish = _call(model, prompt, max_out, gap, temperature)
+        temp = temperature
+        if bad:                                     # 깨진 뒤 다시 물을 때만 올린다 (원래 더 높으면 그대로)
+            temp = max(temperature, min(BAD_JSON_MAX_TEMP, BAD_JSON_STEP * bad))
+        code, text, finish = _call(model, prompt, max_out, gap, temp)
         if code == 200:
             try:
                 out = extract_json(text)
@@ -117,6 +125,9 @@ def _with_model(model, prompt, max_out, has_next, gap=GAP, temperature=0, attemp
                 # 끝난 이유를 붙인다: MAX_TOKENS면 답이 잘린 것, STOP이면 형식이 틀린 것 (응답 원문은 남기지 않는다)
                 last = f"JSON 깨짐({finish or '이유 없음'})"
                 _count_error(last)
+                bad += 1
+                if has_next and bad >= BAD_JSON_SWITCH:
+                    raise _Switch(last)
                 continue
         last = f"응답 {code}" if code else f"접속 실패({text})"
         _count_error(last)
