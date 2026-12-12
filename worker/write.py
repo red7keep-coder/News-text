@@ -25,6 +25,8 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
 
+import requests
+
 import links
 import llm
 import names
@@ -50,6 +52,11 @@ REPEAT_SCORE = 0.6               # 두 문장의 낱말이 이만큼 겹치면 �
 TITLE_MAX = 48
 SLUG_WORDS = (3, 6)
 STOCKS_MAX = 3            # 블로그 비교 칸에 넘길 종목 수 (11-22 블로그 Q1)
+# 60절 R82: stocks 이름은 블로그가 공개하는 종목 목록(rows[].t 코드 · n 이름)의 이름으로 맞춘다. 목록에 없는 코드는 기사 표기 그대로.
+# 예비 주소가 있으면 STOCK_LIST_URLS(쉼표로)로 넘긴다. 공개 로그에는 주소를 찍지 않는다.
+STOCK_LIST_URLS = [u.strip() for u in (os.environ.get("STOCK_LIST_URLS") or "https://alpha-scope.pages.dev/kr/_lists.json").split(",")
+                   if u.strip()]
+_stock_names = None
 BLOG_VERSION = 2          # 2: summary · banner · ==이유== 강조 (블로그 12절 Q18)
 
 CAT_KO = {
@@ -661,17 +668,46 @@ def slugify(raw):
     return "-".join(words) if len(words) >= SLUG_WORDS[0] else ""
 
 
+def stock_names():
+    """{6자리 코드: 상장 이름}. 회차에 한 번만 받는다. 모두 못 받으면 {} (그러면 기사 표기를 그대로 쓴다)."""
+    global _stock_names
+    if _stock_names is not None:
+        return _stock_names
+    _stock_names = {}
+    for i, url in enumerate(STOCK_LIST_URLS, 1):
+        try:
+            r = requests.get(url, timeout=20, headers={"User-Agent": "NewsTextCollector/0.1"})
+            r.raise_for_status()
+            got = {str(x.get("t") or "").strip(): str(x.get("n") or "").strip() for x in r.json().get("rows") or []}
+            got = {t: n for t, n in got.items() if re.fullmatch(r"\d{6}", t) and n}
+        except (requests.RequestException, ValueError, AttributeError) as e:
+            print(f"종목 목록 {i}번 주소 실패({type(e).__name__})")
+            continue
+        if got:
+            _stock_names = got
+            print(f"종목 목록 {len(got)}종목 ({i}번 주소)")
+            break
+    else:
+        print("종목 목록 못 받음: stocks 이름은 기사 표기 그대로")
+    return _stock_names
+
+
 def top_stocks(ev):
-    """사실들의 종목을 많이 나온 순으로 STOCKS_MAX개 [{name, code}]. 코드는 AI가 뽑은 값이라 블로그가 자기 목록과 맞춰 본다."""
+    """사실들의 종목을 많이 나온 순으로 STOCKS_MAX개 [{name, code}]. 코드는 AI가 뽑은 값이라 블로그가 자기 목록과 맞춰 본다.
+    코드가 종목 목록에 있으면 이름은 목록 이름(60절 R82) — 기사마다 표기가 달라도 한 종목으로 센다."""
+    listed = stock_names()
     cnt, info = Counter(), {}
     for f in ev.get("facts", []):
         for st in f.get("stocks") or []:
             name = (st.get("name") or "").strip()
             if not name:
                 continue
+            code = str(st.get("code") or "").strip()
+            if code in listed:
+                name = listed[code]
             cnt[name] += 1
             d = info.setdefault(name, {"name": name, "code": ""})
-            d["code"] = d["code"] or st.get("code") or ""
+            d["code"] = d["code"] or code
     return [info[n] for n, _ in cnt.most_common(STOCKS_MAX)]
 
 
