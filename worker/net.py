@@ -108,8 +108,8 @@ def looks_article(url, host):
     if re.search(r"\d{5,}", path) or len(path.strip("/").split("/")) >= 3:
         return True
     # 번호가 쿼리에 있는 CMS (예: articleView.html?idxno=…). 섹션 번호(cid · sid)는 기사로 보지 않는다
-    # 번호 앞에 영문자 한 글자가 붙는 곳도 있다 (예: news_id=N1008854079, 11-19 SBS)
-    return bool(re.search(r"(?:^|&)(?:idxno|aid|art_?id|article_?id|news_?id|no|id)=[A-Z]?\d{5,}", p.query, re.I))
+    # 번호 앞에 영문자 한 글자가 붙는 곳도 있다 (예: news_id=N1008854079, 11-19 SBS). ncd: KBS view.do?ncd= (12-13)
+    return bool(re.search(r"(?:^|&)(?:idxno|aid|art_?id|article_?id|news_?id|ncd|no|id)=[A-Z]?\d{5,}", p.query, re.I))
 
 
 # ---------- 목록(사이트맵 · RSS) ----------
@@ -213,7 +213,7 @@ def discover(host, notes, override=None, cached=None, need_title=False, want=1, 
     다른 목록이 없으면 건너뛴 목록 중 가장 새 것을 돌려준다."""
     rb = robots_for(host)
     queue = list(override or []) + ([cached] if cached else [])
-    queue += sorted(rb.sitemaps, key=lambda u: 0 if re.search(r"news", u, re.I) else 1)
+    queue += sorted(rb.sitemaps, key=lambda u: 0 if re.search(r"news|latest", u, re.I) else 1)   # latest: 중앙일보 latest-articles (12-13)
     queue += [f"https://{host}{p}" for p in COMMON_FEEDS]
     queue = list(dict.fromkeys(queue))
     tries, seen, looked_home = 0, set(), False
