@@ -22,6 +22,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 저장소
 JOBS = [
     # 운영자 페이지는 비공개 문서 저장소(News-text-doc, 이 맥에서는 바탕화면에 나란히)에 있다. 없으면 [건너뜀]
     ("운영자 페이지", ["../News-text-doc/admin/render.py", "--mock"]),
+    # 글 만드는 과정(사실관계는 파이썬 · 문장은 AI) — 표본은 News-text-doc/newfact-flow/mock, 파이썬 단계는 worker/factprep.py
+    ("글 만드는 과정", ["../News-text-doc/newfact-flow/render.py", "--mock"]),
 ]
 
 
