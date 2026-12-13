@@ -6,9 +6,9 @@
   ④ 사실    기사 몇 건씩 묶어 사실(누가 · 언제 · 무엇을 · 숫자 · 짧은 발언)을 뽑는다 (Gemini lite)
   ⑤ 사건    지난 36시간의 사실을 사건으로 묶고(같은 사실끼리도 묶음), 몇 곳이 썼는지 · 숫자가 두 곳 이상에서 맞는지 센다 (Gemini lite)
 
-저장(Firestore, 비공개): articles · eventsets · runs · outlet_state · eventnames, outlets.feed
-블로그 저장소(BLOG_PROJECT, 블로그가 읽기만): headlines — 고르기를 통과한 제목 묶음(본문 없음, 문서당 1,500건 · 제목마다 대상별 방향 dirs — 38절, 중립은 싣지 않음). 30일 지나면 지운다
-  facts — 정기 · 가벼운 회차 ⑤의 사건별 사실(언론사 · 주소 · 제목 없음, 문서당 900KB, 15절). 30일 지나면 지운다
+저장(Firestore, 비공개): articles · eventsets · runs · outlet_state · eventnames, outlets.feed, material_map(62절 재료 줄 답, 7일)
+블로그 저장소(BLOG_PROJECT, 블로그가 읽기만): headlines — 고르기를 통과한 제목 묶음(본문 없음, 문서당 1,200건 · 제목마다 대상별 방향 dirs — 38절, 중립은 싣지 않음 · 재료 줄 map_* — 62절). 30일 지나면 지운다
+  facts — 정기 · 가벼운 회차 ⑤의 사건별 사실(언론사 · 주소 · 제목 없음, 문서당 900KB, 15절 · 사건마다 재료 줄 map_* — 62절). 30일 지나면 지운다
 시작은 Cloudflare Worker(trigger/)가 정시에 건다(44절): 정기 매일 07:00 · 17:30, 가벼운 평일 11:50 · 15:45 → 블로그 12:40 · 16:15 받기(46절)
 가벼운 회차(LIGHT=1): ① 목록 · ② 고르기 · headlines, 그리고 31절 R39대로
   제목으로 이미 2곳 이상이 다룬 사건만 LIGHT_FETCH건 ③ 받기 · ④ 사실 · ⑤ 사건 → facts (글쓰기 없음).
@@ -27,6 +27,7 @@ from difflib import SequenceMatcher
 
 import links as links_mod
 import llm
+import material_map
 import names
 import number_style
 from names import famous_plain
@@ -43,11 +44,12 @@ PICK_EMPTY_RETRY = 1
 PICK_MAX_OUT = 65536       # 38절: 남긴 제목마다 방향이 붙어 답이 길어져 여유로 올림 (12-04 저녁 ② 출력 32,960은 고르기 3번 + 합치기의 합, 답 하나는 1만 안팎)
 DIRS = ("up", "down", "mixed", "neutral")
 DIR_SIGN = {"+": "up", "-": "down", "~": "mixed", "−": "down", "±": "mixed"}   # 39절 R62 (− · ±는 모델이 잘못 쓴 꼴도 받음)
-HEADLINES_PER_DOC = 1500   # headlines 문서 하나에 담을 제목 수 (Firestore 문서 1MB 한도, 블로그 읽기 수를 줄이려고 몰아 담음)
+HEADLINES_PER_DOC = 1200   # headlines 문서 하나에 담을 제목 수 (Firestore 문서 1MB 한도 — 62절 재료 줄 칸으로 1,500건이면 800KB 남짓이라 줄임)
 HEADLINES_DAYS = 30        # 이보다 오래된 headlines 문서는 지운다
 FACTS_DOC_BYTES = 900_000  # facts 문서 하나 크기 (Firestore 1MB 한도에 여유를 둠)
 CARRY_HOURS = 24           # 이 기간 실행들의 사건 이름을 이어 쓴다 (11절 Q13)
 LIGHT = os.environ.get("LIGHT") == "1"
+MAP_EMPTY = {"map_line": "", "map_who": "", "map_cand": [], "map_by": "AI 실패"}   # 62절: 줄을 못 붙인 것
 # 58 · 59절 미국 모드: MARKET=us 회차는 market "us" 곳만 돌고, 사실 · 사건은 한국과 다른 컬렉션(_us)에 둔다
 # (write.py 가 가장 최근 eventsets 를 읽어 한국 글을 쓰므로 섞이면 안 된다). 글쓰기 · headlines · 시장 전망은 하지 않는다.
 MARKET = (os.environ.get("MARKET") or "kr").strip().lower()
@@ -368,6 +370,57 @@ def _pick_rows(chunk, out):
     return kept
 
 
+WORD = re.compile(r"[가-힣A-Za-z0-9]{2,}")
+PLAIN_WORDS = {w[:2] for w in "국내 해외 시장 주가 증시 기업 정부 내년 올해 업계 관련 투자 사업 글로벌 미국 중국 한국 일본 실적 전망 확대 추진 "
+                             "강화 최대 최고 사상 상승 하락 급등 급락 기대 우려 첫 신규 이번 오늘 지난".split()}
+
+
+def _words(s):
+    return {w[:2] for w in WORD.findall(s or "")} - PLAIN_WORDS
+
+
+def event_fits(title, event):
+    """62절 R88: 제목과 사건 이름이 앞 두 글자가 같은 낱말을 하나라도 나누면 맞는 짝으로 본다.
+    12-10 · 12-11 headlines 2,490건 중 187건이 하나도 안 겹쳤다(이삭토스트 기사 → '한화오션 LNG선 수주' 등)."""
+    return bool(_words(title) & _words(event))
+
+
+RECHECK_CHUNK = 200
+
+
+def recheck_events(kept, stats):
+    """62절 R88: 고르기는 제목 1,500줄을 한 번에 넣어, 답의 번호가 이웃 줄과 어긋나는 일이 있다(그 기사 대신 옆 기사를 남기고
+    옆 기사의 사건 이름을 붙임). 제목과 사건 이름이 하나도 안 겹치는 기사만 짧은 목록으로 다시 고른다 —
+    다시 고르기에서 남지 않으면 뺀다(처음에 번호가 어긋나 잘못 남은 기사). 미국 회차는 영어 제목 · 한국어 이름이라 하지 않는다."""
+    if US:
+        return kept
+    bad = [k for k, c in enumerate(kept) if not event_fits(c["title"], c["event"])]
+    stats["eventMismatch"] = len(bad)
+    if not bad:
+        return kept
+    redo, dropped = {}, set()
+    for s in range(0, len(bad), RECHECK_CHUNK):
+        part = bad[s:s + RECHECK_CHUNK]
+        chunk = [kept[k] for k in part]
+        lines = "\n".join(f"{j}|{c['no']:02d}|{c['title']}" for j, c in enumerate(chunk))
+        prompt = PICK_PROMPT.format(cats=CAT_TEXT, lines=lines, dirs_rule=DIRS_RULE, dirs_json=DIRS_JSON)
+        try:
+            got = _pick_rows(chunk, llm.generate_json(prompt, max_out=PICK_MAX_OUT))
+        except llm.LLMError:
+            stats["eventRecheckFailed"] = stats.get("eventRecheckFailed", 0) + 1
+            continue                                        # 못 물으면 처음 답 그대로
+        by_id = {c["id"]: c for c in got}
+        for k in part:
+            if kept[k]["id"] in by_id:
+                redo[k] = by_id[kept[k]["id"]]
+            else:
+                dropped.add(k)
+    stats["eventRechecked"] = len(redo)
+    stats["eventRecheckDropped"] = len(dropped)
+    stats["eventStillMismatch"] = sum(1 for c in redo.values() if not event_fits(c["title"], c["event"]))
+    return [redo.get(k, c) for k, c in enumerate(kept) if k not in dropped]
+
+
 def pick(cands, stats):
     """고른 후보에 event · cat을 붙여 돌려준다.
     11-25 07:00: 제목 1,238건에 형식만 맞고 고른 게 없는 답이 와서 오류 없이 0건으로 지나갔다.
@@ -398,6 +451,7 @@ def pick(cands, stats):
             stats["pickEmpty"] = stats.get("pickEmpty", 0) + 1
             log(f"   경고: 고르기 답이 비었습니다 (제목 {len(chunk):,}건, 다시 물은 뒤에도 0건)")
         kept += got
+    kept = recheck_events(kept, stats)
     stats["kept"] = len(kept)
     stats["dirsTitles"] = sum(1 for c in kept if c.get("dirs"))              # 38절 Q35 확인용
     stats["dirsCount"] = dict(Counter(d["dir"] for c in kept for d in c.get("dirs", [])))
@@ -468,7 +522,12 @@ def merge_events(kept, stats, prev=None):
         while k in remap and remap[k] != k and hops < 20:     # 합친 이름이 다시 합쳐진 경우까지 따라간다
             k, hops = remap[k], hops + 1
         if hops:
-            c = dict(c, event=names[k][0])
+            new = names[k][0]
+            # 62절 R88: 합친 이름이 이 제목과 하나도 안 겹치는데 원래 이름은 겹치면, 잘못 묶인 것으로 보고 원래 이름을 둔다
+            if not US and not event_fits(c["title"], new) and event_fits(c["title"], c["event"]):
+                stats["mergeRejected"] = stats.get("mergeRejected", 0) + 1
+            else:
+                c = dict(c, event=new)
         out_kept.append(c)
     stats["eventNamesMerged"] = len({norm_label(c["event"]) for c in out_kept})
     stats["eventNamesCarried"] = len({norm_label(c["event"]) for c in out_kept} & old)
@@ -518,9 +577,10 @@ def dedupe_titles(kept):
     return [(kept[i], dropped) for i, _, dropped in sorted(heads, key=lambda h: h[0])]
 
 
-def headline_items(kept, names, now, stocks=None, stats=None):
+def headline_items(kept, names, now, stocks=None, stats=None, mmap=None):
     """고르기를 통과한 제목 → headlines 항목. 본문 · 사실은 넣지 않는다 (요청-알파스코프-뉴스-글-발행 10 · 11절).
-    같은 제목은 하나만 넘기고, 뺀 기사에 붙은 종목은 남긴 기사로 옮긴다 (21절 R25)."""
+    같은 제목은 하나만 넘기고, 뺀 기사에 붙은 종목은 남긴 기사로 옮긴다 (21절 R25).
+    mmap: 62절 재료 줄 {열쇠: 칸 네 개} — 있으면 기사마다 map_line · map_who · map_cand · map_by 를 붙인다."""
     stocks = stocks or {}
     rows = dedupe_titles(kept)
     if stats is not None:
@@ -535,6 +595,8 @@ def headline_items(kept, names, now, stocks=None, stats=None):
                     "publishedAt": _kst_iso(datetime.fromtimestamp(c["ts"], timezone.utc)) if c.get("ts") else None,
                     "foundAt": _kst_iso(now), "event": c["event"], "cat": c.get("cat") or "", "dirs": c.get("dirs") or [],
                     "stocks": list(st.values())[:5]})
+        if mmap is not None:
+            out[-1].update(mmap.get(material_map.unit_of_headline(out[-1]["title"], c["event"])[0], MAP_EMPTY))
     return out
 
 
@@ -604,7 +666,7 @@ def _blog_rows(rows):
     return pool
 
 
-def blog_event(ev, post=""):
+def blog_event(ev, post="", mmap=None):
     ev = dict(ev, facts=[_ko_fact(f) for f in ev["facts"]])
     rows = {}
     for f in ev["facts"]:
@@ -640,14 +702,15 @@ def blog_event(ev, post=""):
             "stocks": [info[n] for n, _ in stocks.most_common(10)],
             "sector": sectors.most_common(1)[0][0] if sectors else "",
             "numbers": [{k: n[k] for k in ("name", "value", "unit", "kind", "sources", "agreed")} for n in ev["numbers"]],
-            "facts": facts, "post": post or ""}
+            "facts": facts, "post": post or "",
+            **(mmap.get(material_map.unit_of_event(ev.get("event") or ev["title"])[0], MAP_EMPTY) if mmap is not None else {})}
 
 
-def write_facts(blog_db, run_id, events, copied_dropped, now, links=None):
+def write_facts(blog_db, run_id, events, copied_dropped, now, links=None, mmap=None):
     """facts/{실행 번호}-{n}: 사건 전부, 문서 크기 FACTS_DOC_BYTES마다 나눈다 (버리지 않음).
     links: {사건 이름: 글 slug} (28절 R37). 같은 실행의 글은 write.py가 쓴 뒤 다시 붙인다."""
     links = links or {}
-    rows = [blog_event(e, links.get(links_mod.event_name(e), "")) for e in events if e["facts"]]
+    rows = [blog_event(e, links.get(links_mod.event_name(e), ""), mmap) for e in events if e["facts"]]
     big = [r for r in rows if r["sourceCount"] >= 3]                 # 47절 · 48절 확인 수치: 3곳 이상 사건의 2곳 이상 사실 줄
     lines = sorted(sum(1 for f in r["facts"] if f["sources"] >= 2) for r in big)
     write_facts.last = {"big": len(big), "oneLine": sum(1 for n in lines if n <= 1),
@@ -1290,6 +1353,30 @@ def build_events(arts, stats, same=None):
     return events
 
 
+# ---------- 재료 줄 (62절) ----------
+
+def map_names(stocks=None, events=None):
+    """재료 줄 파이썬 단계에서 가릴 종목 이름: 블로그 공개 종목 목록 + 이번 회차 사실에 나온 종목."""
+    import write                                          # 60절 R82 종목 목록 (회차에 한 번 받음)
+    out = set(write.stock_names().values())
+    for sts in (stocks or {}).values():
+        out.update(st.get("name", "") for st in sts)
+    for e in events or []:
+        for f in e.get("facts", []):
+            out.update(st.get("name", "") for st in f.get("stocks") or [])
+    return out
+
+
+def map_tally(kind, rows, n_units, stats):
+    """로그 · runs 에 남길 건수 (62절 R89: 파이썬 · AI · AI 실패, 글 하나하나 기준)."""
+    c = Counter("파이썬" if r["map_by"] == "파이썬" else "AI 실패" if r["map_by"] == "AI 실패" else "AI" for r in rows)
+    ms = material_map.stats
+    stats.setdefault("materialMap", {})[kind] = {"rows": len(rows), "units": n_units, **dict(c)}
+    stats["materialMap"]["ai"] = dict(ms)
+    return (f"{kind} {len(rows):,}건(같은 글 묶어 {n_units:,}단위) — 파이썬 {c['파이썬']:,} · AI {c['AI']:,} · AI 실패 {c['AI 실패']:,}"
+            f" (누적: 앞 회차 답 {ms['cached']} · 다시 물음 {ms['retried']} · 호출 {ms['calls']}번 · 호출 실패 {ms['callFailed']})")
+
+
 # ---------- 실행 ----------
 
 def main():
@@ -1358,6 +1445,10 @@ def main():
             f"(앞 실행 이름 이어 씀 {stats.get('eventNamesCarried', 0)}개), 두 곳 이상이 다룬 사건 {multi}개 → 본문 받기 {len(chosen)}건 "
             f"(전망 제목 {stats['outlookTitles']}건 중 따로 더함 {stats['outlookExtra']}건, 이미 사실 뽑은 기사 {stats['skippedDone']}건 뺌)"
             + (f", 고르기 다시 물음 {stats['pickRetried']}번" if stats.get("pickRetried") else "") + tok_since(t2))
+        if not US:
+            log(f"   제목과 사건 이름 어긋남(62절 R88): {stats.get('eventMismatch', 0)}건 → 다시 골라 고침 {stats.get('eventRechecked', 0)}건"
+                f"(그래도 안 겹침 {stats.get('eventStillMismatch', 0)}) · 뺌 {stats.get('eventRecheckDropped', 0)}건"
+                f", 합치기에서 이름 안 바꿈 {stats.get('mergeRejected', 0)}건")
         log(f"   대상별 방향(38절): 제목 {stats['dirsTitles']:,}건 / {len(kept):,}건, "
             + " · ".join(f"{k} {stats['dirsCount'].get(k, 0)}" for k in DIRS[:3])
             + (f", 방향 없이 다시 물음 {stats['pickNoDirs']}번" if stats.get("pickNoDirs") else ""))
@@ -1415,7 +1506,20 @@ def main():
                 if seen_st:
                     stocks[c["id"]] = list(seen_st.values())[:5]
             try:
-                write_headlines(blog_db, run_id, headline_items(kept, out_names, now, stocks), now, LIGHT)
+                items = headline_items(kept, out_names, now, stocks)
+                mmap = None
+                try:                                      # 62절 R85: 기사마다 재료 줄 (실패해도 제목 묶음은 쓴다)
+                    t6 = tok_snap()
+                    units = {}
+                    for it in items:
+                        k, src, text = material_map.unit_of_headline(it["title"], it["event"])
+                        units.setdefault(k, (src, text))
+                    mmap = material_map.label(units, map_names(stocks), db, now)
+                    log("   재료 줄(62절): " + map_tally("기사", [mmap[material_map.unit_of_headline(it["title"], it["event"])[0]]
+                                                         for it in items], len(units), stats) + tok_since(t6))
+                except Exception as e:
+                    log(f"   재료 줄을 못 붙임 ({type(e).__name__})")
+                write_headlines(blog_db, run_id, headline_items(kept, out_names, now, stocks, mmap=mmap), now, LIGHT)
             except Exception as e:
                 log(f"   블로그 제목 묶음에 종목을 못 붙임 ({type(e).__name__})")
         batch = db.batch()
@@ -1456,7 +1560,21 @@ def main():
                 posts = [] if US else links_mod.recent_posts(db, blog_db, now)        # 28절 R37: 지난 36시간 글 (미국은 글 없음)
                 links = links_mod.assign(events, posts) if posts else {}
                 stats["factsLinked"] = len(links)
-                n, parts = write_facts(blog_db, run_id, events, stats.get("copiedDropped", 0), now, links)
+                emap = None
+                if not US:                                # 62절 R85: 사건마다 재료 줄
+                    try:
+                        t6 = tok_snap()
+                        units = {}
+                        for e in events:
+                            if e["facts"]:
+                                k, src, text = material_map.unit_of_event(e.get("event") or e["title"])
+                                units.setdefault(k, (src, text))
+                        emap = material_map.label(units, map_names(None, events), db, now)
+                        log("   재료 줄(62절): " + map_tally("사건", list(emap.values()), len(units), stats) + tok_since(t6)
+                            + f", 오래된 답 {material_map.prune(db, now)}개 지움")
+                    except Exception as e:
+                        log(f"   사건 재료 줄을 못 붙임 ({type(e).__name__})")
+                n, parts = write_facts(blog_db, run_id, events, stats.get("copiedDropped", 0), now, links, emap)
                 stats["blogFacts"] = n
                 log(f"   블로그 사건별 사실: 사건 {n}개(글 이어 붙임 {len(links)}개) → 문서 {parts}개, 오래된 문서 {prune_headlines(blog_db, now, 'facts')}개 지움")
                 b = write_facts.last
