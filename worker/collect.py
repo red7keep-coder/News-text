@@ -56,6 +56,7 @@ MARKET = (os.environ.get("MARKET") or "kr").strip().lower()
 US = MARKET == "us"
 GRADE_RANK = {"primary": 3, "news": 2, "opinion": 1}     # 59절 덧붙임: news · primary 는 한 곳이어도, opinion 은 두 곳 이상
 RELAY = "relay"                                           # 다른 매체 기사를 다시 싣는 곳(Yahoo 등): 원래 매체를 따른다
+EXCL = re.compile(r"[\[【<〈(]\s*단독\s*[\]】>〉)]")          # 67절 K2: [단독] 기사의 사실은 1급이어도 한 곳으로는 안 씀
 VIA = [("AP", 901, re.compile(r"\(AP\)|Associated Press")),              # R79: 다시 실은 통신사 기사는 그 통신사 한 출처로
        ("Reuters", 902, re.compile(r"\(Reuters\)|Thomson Reuters")),
        ("Bloomberg", 903, re.compile(r"\(Bloomberg\)|Bloomberg News"))]
@@ -656,7 +657,7 @@ def _row_kind(f):
 def _blog_rows(rows):
     """블로그로 보낼 사실 줄 (41절 R66): 2곳 이상이 전한 줄을 BLOG_FACT_ROWS까지(많이 전한 순으로 고름),
     맨 앞은 가장 많이 전한 줄(무슨 일), 나머지는 숫자 → 발언 → 다음 일정 순. 2곳 이상 줄이 없으면 예전처럼 줄을 그대로(앞 몇 개)."""
-    multi = [r for r in rows if (r["eligible"] if US else r["sources"] >= 2)]   # 미국: 등급 규칙(59절)
+    multi = [r for r in rows if r["eligible"]]          # 미국 59절 · 한국 67절: 등급 규칙(두 곳 이상 또는 1급 한 곳)
     pool = sorted(multi or rows, key=lambda r: -r["sources"])[:BLOG_FACT_ROWS]
     if pool:
         head, rest = pool[0], pool[1:]
@@ -664,6 +665,35 @@ def _blog_rows(rows):
     for r in pool:
         r.pop("_kind", None)
     return pool
+
+
+def _num_conflict(g):
+    """67절 K4: 같은 사실 묶음에서 이름 · 종류가 같은 숫자를 서로 다른 기사가 다른 값으로 적었나."""
+    seen = {}
+    for x in g:
+        for n in x.get("numbers") or []:
+            k = (re.sub(r"\s", "", n.get("name") or ""), n.get("kind", ""))
+            v = num_key(n)
+            for art, v2 in seen.get(k, []):
+                if art != x.get("article") and v2 != v:
+                    return True
+            seen.setdefault(k, []).append((x.get("article"), v))
+    return False
+
+
+def kr_eligible(g, f, sources):
+    """67절 한국판: 두 곳 이상이거나 1급(news · primary) 한 곳이면 싣는다.
+    1급 한 곳이어도 안 씀 — K2 [단독] 기사 · K3 검토 중인 사실의 숫자 · K1 본문에 없는 발언. K4 두 곳 값이 다르면 안 씀.
+    돌려주는 칸: grade(가장 높은 등급) · outlets(매체명) · eligible. _one · _conflict 는 로그용(블로그로 안 보냄)."""
+    ok = [x for x in g if GRADE_RANK.get(x.get("grade", ""), 0) >= 2 and not x.get("excl")]
+    grade = max((x.get("grade", "") for x in g), key=lambda v: GRADE_RANK.get(v, 0))
+    q = f.get("quote") or {}
+    one = (bool(ok) and not (f.get("stage") == "discussing" and f.get("numbers"))
+           and not (q and not q.get("verified")))
+    conflict = _num_conflict(g)
+    return {"grade": grade, "outlets": sorted({x.get("oname", "") for x in g if x.get("oname")}),
+            "eligible": not conflict and (sources >= 2 or one),
+            "_one": not conflict and sources < 2 and one, "_conflict": conflict}
 
 
 def blog_event(ev, post="", mmap=None):
@@ -688,7 +718,12 @@ def blog_event(ev, post="", mmap=None):
             grade = max((x.get("grade", "") for x in g), key=lambda v: GRADE_RANK.get(v, 0))
             facts[-1].update(grade=grade, outlets=sorted({x.get("oname", "") for x in g if x.get("oname")}),
                              eligible=GRADE_RANK.get(grade, 0) >= 2 or facts[-1]["sources"] >= 2)
+        else:                                           # 67절: 한국판 1급 한 곳 규칙 (K1 ~ K4, K5 는 사실 뽑기에서)
+            facts[-1].update(kr_eligible(g, f, facts[-1]["sources"]))
+    tally = {"one": 0, "conflict": sum(1 for r in facts if r.pop("_conflict", False))}
     facts = _blog_rows(facts)
+    for r in facts:
+        tally["one"] += bool(r.pop("_one", False))
     stocks, info = Counter(), {}
     for f in ev["facts"]:
         for st in f.get("stocks") or []:
@@ -702,7 +737,7 @@ def blog_event(ev, post="", mmap=None):
             "stocks": [info[n] for n, _ in stocks.most_common(10)],
             "sector": sectors.most_common(1)[0][0] if sectors else "",
             "numbers": [{k: n[k] for k in ("name", "value", "unit", "kind", "sources", "agreed")} for n in ev["numbers"]],
-            "facts": facts, "post": post or "",
+            "facts": facts, "post": post or "", "_tally": tally,
             **(mmap.get(material_map.unit_of_event(ev.get("event") or ev["title"])[0], MAP_EMPTY) if mmap is not None else {})}
 
 
@@ -711,10 +746,14 @@ def write_facts(blog_db, run_id, events, copied_dropped, now, links=None, mmap=N
     links: {사건 이름: 글 slug} (28절 R37). 같은 실행의 글은 write.py가 쓴 뒤 다시 붙인다."""
     links = links or {}
     rows = [blog_event(e, links.get(links_mod.event_name(e), ""), mmap) for e in events if e["facts"]]
+    tallies = [r.pop("_tally") for r in rows]                       # 67절 로그: 1급 한 곳이라 실린 줄 · 숫자 값이 달라 뺀 줄
     big = [r for r in rows if r["sourceCount"] >= 3]                 # 47절 · 48절 확인 수치: 3곳 이상 사건의 2곳 이상 사실 줄
     lines = sorted(sum(1 for f in r["facts"] if f["sources"] >= 2) for r in big)
     write_facts.last = {"big": len(big), "oneLine": sum(1 for n in lines if n <= 1),
-                        "median": lines[len(lines) // 2] if lines else 0, "max": lines[-1] if lines else 0}
+                        "median": lines[len(lines) // 2] if lines else 0, "max": lines[-1] if lines else 0,
+                        "one": sum(t["one"] for t in tallies), "oneEvents": sum(1 for t in tallies if t["one"]),
+                        "conflict": sum(t["conflict"] for t in tallies),
+                        "eligibleEvents": sum(1 for r in rows if any(f.get("eligible") for f in r["facts"]))}
     parts = _parts(rows)
     batch = blog_db.batch()
     for n, chunk in enumerate(parts, 1):
@@ -798,9 +837,19 @@ def fetch_all(chosen, hosts, stats):
     return texts
 
 
-def tag_sources(chosen, texts, grades, onames):
+def tag_sources(chosen, texts, grades, onames, same=None):
     """59절 · R79 (미국 회차): 기사마다 등급(grade) · 보도 곳 이름(oname) · 독립 출처 번호(srcNo)를 붙인다.
-    다시 싣는 곳(grade relay)은 본문 머리에 통신사 표시가 있으면 그 통신사(news, 출처 번호 하나로), 없으면 opinion."""
+    다시 싣는 곳(grade relay)은 본문 머리에 통신사 표시가 있으면 그 통신사(news, 출처 번호 하나로), 없으면 opinion.
+    한국 회차(67절): 등급이 없으면 1급 아님(""). 같은 출처 곳(sameSource, 파이낸셜뉴스 → 뉴시스)은 본문 머리에
+    그 곳 이름이 있을 때만 그 곳 등급을 따른다."""
+    if not US:
+        same = same or {}
+        for c in chosen:
+            g, tgt = grades.get(c["no"], ""), same.get(c["no"])
+            if not g and tgt and onames.get(tgt) and onames[tgt] in (texts.get(c["id"]) or "")[:300]:
+                g = grades.get(tgt, "")
+            c.update(grade=g, oname=onames.get(c["no"], ""))
+        return
     for c in chosen:
         g, name, src = grades.get(c["no"], "") or "news", onames.get(c["no"], ""), c["no"]
         if g == RELAY:
@@ -1331,6 +1380,7 @@ def build_events(arts, stats, same=None):
         for k, g in enumerate(same_facts):               # 같은 사실 묶음마다 실은 곳(독립 출처) 수
             fact_rows += [dict(fidx[x][1], no=fidx[x][0]["no"], article=fidx[x][0]["id"], group=k, sources=n_src(g),
                                grade=fidx[x][0].get("grade", ""), oname=fidx[x][0].get("oname", ""),
+                               excl=bool(EXCL.search(fidx[x][0].get("title") or "")),
                                ahead=_ahead(fidx[x][1].get("when"), fidx[x][0].get("publishedAt")))
                           for x in g]
         events.append({
@@ -1481,8 +1531,7 @@ def main():
         # ③ 받기
         stats["stage"] = "받기"
         texts = fetch_all(chosen, hosts, stats)
-        if US:
-            tag_sources(chosen, texts, {o["no"]: o.get("grade", "") for o in outlets}, out_names)
+        tag_sources(chosen, texts, {o["no"]: o.get("grade", "") for o in outlets}, out_names, same)
         log(f"③ 받기: 성공 {stats['fetched']}건, 실패 {stats['fetchFailed']}건, 막힌 언론사 {len(stats['blockedFetch'])}곳, "
             f"본문 평균 {sum(map(len, texts.values())) // max(1, len(texts)):,}자")
 
@@ -1532,6 +1581,8 @@ def main():
                    "model": ",".join(llm.MODELS)}
             if US:
                 doc.update(market="us", grade=c.get("grade", ""), oname=c.get("oname", ""), srcNo=c.get("srcNo", c["no"]))
+            else:                                         # 67절: 한국 기사도 등급 · 보도 곳 이름 (한 곳 규칙)
+                doc.update(grade=c.get("grade", ""), oname=c.get("oname", ""))
             if "facts" in c:
                 doc["extractedAt"] = now
             batch.set(db.collection(coll("articles")).document(c["id"]), doc)
@@ -1579,6 +1630,9 @@ def main():
                 log(f"   블로그 사건별 사실: 사건 {n}개(글 이어 붙임 {len(links)}개) → 문서 {parts}개, 오래된 문서 {prune_headlines(blog_db, now, 'facts')}개 지움")
                 b = write_facts.last
                 log(f"   3곳 이상 사건 {b['big']}개: 2곳 이상 사실 줄 1줄 이하 {b['oneLine']}개 · 보통 {b['median']}줄 · 가장 많은 {b['max']}줄")
+                if not US:
+                    log(f"   1급 한 곳(67절): 실을 수 있는 사건 {b['eligibleEvents']}개, 1급 한 곳이라 실린 줄 {b['one']}개(사건 {b['oneEvents']}개), "
+                        f"숫자 값이 달라 뺀 줄 {b['conflict']}개")
             except Exception as e:                        # 블로그 저장소가 안 돼도 수집은 이어 간다
                 log(f"   블로그 사건별 사실을 못 씀 ({type(e).__name__})")
             if not US:                                    # 미국 회차는 시장 전망을 쓰지 않는다

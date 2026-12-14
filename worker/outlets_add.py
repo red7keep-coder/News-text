@@ -5,6 +5,8 @@
   이름에 쉼표 · 띄어쓰기는 쓰지 않는다(띄어쓰기는 _ 로, 넣을 때 띄어쓰기로 바꾼다).
 - MARKET(us 등)을 `market` 칸에 적고 `enabled: false` 로 넣는다 — 켜기 전에는 collect 회차가 읽지 않는다(enabled 기본값 True 이므로 꼭 false).
 - 이미 있는 번호는 같은 시장일 때만 host 를 고친다. 다른 시장(한국 곳 등)이면 건드리지 않고 건너뛴다.
+  `market` 칸이 없는 곳은 한국(kr)으로 본다(67절: MARKET=kr 로 한국 곳 등급만 넣기).
+- 호스트를 비우면(예: 1=||news) 이미 있는 곳의 host 는 그대로 두고 뒤 칸만 고친다. 없는 번호면 입력 오류.
 - 로그에는 번호와 결과만 찍는다.
 """
 import os
@@ -21,7 +23,7 @@ def parse(items):
         no, _, rest = part.partition("=")
         host, name, grade, on = (rest.split("|") + ["", "", ""])[:4]
         host = host.strip().lower().removeprefix("https://").removeprefix("http://").rstrip("/")
-        if (not no.strip().isdigit() or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host)
+        if (not no.strip().isdigit() or (host and not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host))
                 or grade not in ("", "news", "primary", "opinion", "relay") or on not in ("", "on", "off")):
             raise SystemExit("입력 꼴이 틀림 — '번호=호스트[|이름|등급|on·off]'를 쉼표로 이어 주세요")
         extra = {}
@@ -47,13 +49,15 @@ def main():
         snap = ref.get()
         if snap.exists:
             cur = snap.to_dict()
-            if cur.get("market") != market:
+            if (cur.get("market") or "kr") != market:
                 print(f"언론사 {no:02d}: 다른 시장 곳이라 건너뜀", flush=True)
                 done["건너뜀"] += 1
                 continue
-            ref.update({"host": host, **extra})
-            print(f"언론사 {no:02d}: 고침({' · '.join(sorted(extra)) or 'host'})", flush=True)
+            ref.update({**({"host": host} if host else {}), **extra})
+            print(f"언론사 {no:02d}: 고침({' · '.join(sorted(extra) + (['host'] if host else [])) or '없음'})", flush=True)
             done["고침"] += 1
+        elif not host:
+            raise SystemExit(f"언론사 {no:02d}: 없는 번호는 호스트가 있어야 함")
         else:
             ref.set({"no": no, "host": host, "market": market, "enabled": False, **extra})
             print(f"언론사 {no:02d}: 새로 넣음(꺼 둠)", flush=True)
