@@ -28,6 +28,7 @@ from difflib import SequenceMatcher
 import links as links_mod
 import llm
 import material_map
+import threads
 import names
 import number_style
 from names import famous_plain
@@ -210,6 +211,8 @@ FACTS_PROMPT = """아래 기사들에서 사실만 뽑으세요. 결과는 내�
 - people은 그 사실에 관련된, 기사에 이름이 적힌 사람 전부입니다(what에 이름을 쓰지 않았어도 넣으세요). name은 기사에 적힌 이름 그대로(성만 있으면 빈 값으로 넣지 말고 빼세요),
   org는 소속 회사 · 기관, title은 직함, foreign은 외국 사람이면 true. 사람이 없으면 빈 배열.
 - 숫자는 기사에 적힌 값 그대로(단위 포함). 계산하거나 반올림하지 마세요.
+- subject는 그 사실의 주체인 회사 · 기관 이름 하나(사람이면 소속 회사 · 기관), object는 그 사실이 다루는 대상을 짧은 명사 하나로
+  (제품 · 사업 · 계약 상대 · 사업장 · 사고 대상 · 정책 이름 등, 예: '휴머노이드 로봇' · '온산제련소' · '이그니오 인수'). 없으면 빈 값.
 - what · who {count_rule}
 - when은 기사에 적힌 만큼만 씁니다. 연월만 있으면 YYYY-MM, 연도만 있으면 YYYY. 없는 월 · 일을 01로 채우지 마세요.
 - 숫자가 알맹이인 사실은 what에 숫자를 넣으세요. "자산총계 · 실적이 공개되었다"처럼 무엇이 나왔다는 말만 있는 문장은 쓰지 마세요.
@@ -229,7 +232,7 @@ outlooks — 사실과 따로, 투자회사가 낸 시장 전망 숫자 · 결�
 
 JSON만 답하세요:
 {{"articles":[{{"id":"기사 id","outlooks":[{{"firm":"","kind":"firm|official|survey","target":"","value":"","low":"","high":"",
-"unit":"","stance":"","horizon":"YYYY-MM","period":"year|half|quarter|month","revised":"","scenario":""}}],"facts":[{{"what":"","who":"","when":"YYYY-MM-DD · YYYY-MM · YYYY 또는 빈 값",
+"unit":"","stance":"","horizon":"YYYY-MM","period":"year|half|quarter|month","revised":"","scenario":""}}],"facts":[{{"what":"","who":"","subject":"","object":"","when":"YYYY-MM-DD · YYYY-MM · YYYY 또는 빈 값",
 "numbers":[{{"name":"","value":"","unit":"","kind":"발표|예상|기타"}}],
 "quote":{{"speaker":"","title":"","venue":"","text":""}} 또는 null,
 "people":[{{"name":"","org":"","title":"","foreign":false}}],
@@ -696,6 +699,66 @@ def kr_eligible(g, f, sources):
             "_one": not conflict and sources < 2 and one, "_conflict": conflict}
 
 
+def _rep_fact(g):
+    """같은 사실 묶음의 대표 줄 (blog_event 와 같은 고르기): 확인된 발언 · 숫자가 많은 것."""
+    return max(g, key=lambda f: (bool(f.get("quote") and f["quote"].get("verified")), len(f["numbers"])))
+
+
+def annotate_eligible(events):
+    """67절 판정을 사실 줄마다 적어 둔다(eventsets) — write.py 가 70절 R99 로 고를 때 쓴다. blog_event 도 같은 값을 다시 낸다."""
+    for ev in events:
+        rows = {}
+        for f in ev["facts"]:
+            rows.setdefault(f.get("group", id(f)), []).append(f)
+        for g in rows.values():
+            f = _rep_fact(g)
+            r = kr_eligible(g, f, f.get("sources", 1))
+            for x in g:
+                x["eligible"], x["oneGrade"] = r["eligible"], r["_one"]
+
+
+def merge_into(a, b, same):
+    """70절 R100 ① · 48절: 같은 회차에서 thread 가 같은 두 사건을 하나로. 이름 · 분류는 곳 수가 많은 a, 곳 수 · 숫자는 다시 센다."""
+    off = 1 + max((f.get("group", 0) for f in a["facts"] if isinstance(f.get("group"), int)), default=-1)
+    facts = a["facts"] + [dict(f, group=f["group"] + off) if isinstance(f.get("group"), int) else f for f in b["facts"]]
+    srcs = list({s.get("url") or id(s): s for s in a.get("sources", []) + b.get("sources", [])}.values())
+    n_src = len(set(source_ids([(s.get("no"), s.get("title", "")) for s in srcs], same or {})))
+    nums = {}
+    for n in a.get("numbers", []) + b.get("numbers", []):
+        d = nums.setdefault(num_key(n), dict(n, outlets=[]))
+        d["outlets"] = sorted(set(d["outlets"]) | set(n.get("outlets", [])))
+        d["sources"] = max(d.get("sources", 0), n.get("sources", 0))
+        d["agreed"] = d["sources"] >= 2
+    numbers = list(nums.values())
+    outlets = sorted(set(a.get("outlets", [])) | set(b.get("outlets", [])))
+    dirs = [f.get("direction") for f in facts]
+    return dict(a, facts=facts, sources=srcs, numbers=numbers, outlets=outlets, outletCount=len(outlets),
+                sourceCount=max(n_src, a["sourceCount"], b["sourceCount"]), single=max(n_src, a["sourceCount"], b["sourceCount"]) < 2,
+                agreedNumbers=sum(1 for n in numbers if n["agreed"]),
+                direction=("up" if dirs.count("up") > dirs.count("down") else
+                           "down" if dirs.count("down") > dirs.count("up") else "neutral"),
+                stage="discussing" if all(f.get("stage") == "discussing" for f in facts) else "confirmed",
+                scheduled=bool(a.get("scheduled") or b.get("scheduled")), merged=a.get("merged", 0) + 1 + b.get("merged", 0))
+
+
+def link_threads(db, events, now, same):
+    """69절 · 71절: 사건마다 thread · firstSeen, 같은 회차 같은 thread 는 합친다. 사실 줄마다 eligible 도 적는다."""
+    annotate_eligible(events)
+    past = threads.load_past(db, coll("eventsets"), now)
+    groups = threads.assign(events, past, now.astimezone(KST).strftime("%Y-%m-%d"),
+                            lambda e: e["sourceCount"] >= 2 or any(f.get("eligible") for f in e["facts"]))
+    out = []
+    for g in groups:
+        ev = events[g[0]]
+        for i in g[1:]:
+            ev = merge_into(ev, events[i], same)
+        if len(g) > 1:
+            annotate_eligible([ev])
+        out.append(ev)
+    out.sort(key=lambda e: (-e["sourceCount"], -e["outletCount"], -len(e["facts"])))
+    return out
+
+
 def blog_event(ev, post="", mmap=None):
     ev = dict(ev, facts=[_ko_fact(f) for f in ev["facts"]])
     rows = {}
@@ -704,7 +767,7 @@ def blog_event(ev, post="", mmap=None):
     facts = []
     ppl = names.people(ev["facts"])                     # 사람 이름 규칙 (23절 알림 · 사용자 11-25: 사실 줄에도)
     for g in rows.values():                             # 같은 사실 묶음에서 한 줄: 확인된 발언 · 숫자가 많은 것
-        f = max(g, key=lambda f: (bool(f.get("quote") and f["quote"].get("verified")), len(f["numbers"])))
+        f = _rep_fact(g)
         what = names.scrub_text(f["what"], ppl)
         if not what:                                    # 이름을 직함으로 못 바꾼 줄은 넘기지 않는다
             continue
@@ -738,6 +801,7 @@ def blog_event(ev, post="", mmap=None):
             "sector": sectors.most_common(1)[0][0] if sectors else "",
             "numbers": [{k: n[k] for k in ("name", "value", "unit", "kind", "sources", "agreed")} for n in ev["numbers"]],
             "facts": facts, "post": post or "", "_tally": tally,
+            **({"thread": ev["thread"], "firstSeen": ev.get("firstSeen", "")} if ev.get("thread") else {}),   # 69절 R94
             **(mmap.get(material_map.unit_of_event(ev.get("event") or ev["title"])[0], MAP_EMPTY) if mmap is not None else {})}
 
 
@@ -892,6 +956,7 @@ def _clean_fact(f):
               for p in (f.get("people") or []) if isinstance(p, dict) and len(str(p.get("name") or "").strip()) >= 2][:8]
     return {
         "what": ko(f["what"]).strip()[:200], "who": ko(f.get("who"))[:80], "when": str(f.get("when") or "")[:20],
+        "subject": ko(f.get("subject")).strip()[:40], "object": ko(f.get("object")).strip()[:40],   # 69절 · 71절: thread 맞추기용 (블로그로 안 보냄)
         "numbers": nums, "quote": q, "people": people, "stocks": stocks, "sector": str(f.get("sector") or "")[:40],
         "cat": f.get("cat") if f.get("cat") in CATEGORIES else "OTHER",
         "direction": f.get("direction") if f.get("direction") in ("up", "down", "neutral") else "neutral",
@@ -1595,8 +1660,21 @@ def main():
         arts = [dict(d.to_dict(), id=d.id) for d in
                 db.collection(coll("articles")).where(filter=FieldFilter("extractedAt", ">=", since)).stream()]
         events = build_events(arts, stats, same)
+        th_note = {}
+        if not US:                                    # 69절 · 70절 · 71절: 날짜 넘어 같은 일 잇기, 같은 회차 같은 일 합치기
+            try:
+                t7 = tok_snap()
+                events = link_threads(db, events, now, same)
+                th = threads.stats
+                th_note = {"threadFailed": th["failed"], "threadStats": dict(th)}
+                log(f"   같은 일(69절): 지난 {threads.DAYS}일 사건 {th['past']}개와 견줌 — 지난 사건과 이어진 thread {th['linked']}개, "
+                    f"같은 회차 합친 사건 {th['merged']}개, 작은 호출 {th['calls']}번(사건 {th['asked']}개)"
+                    + (" 실패 — 1급 한 곳 글 안 씀" if th["failed"] else "") + tok_since(t7))
+            except Exception as e:                    # 못 붙여도 수집은 이어 간다 (thread 없는 사건 = 블로그 임시 규칙)
+                th_note = {"threadFailed": True}
+                log(f"   같은 일(69절)을 못 붙임 ({type(e).__name__})")
         db.collection(coll("eventsets")).document(str(run_id)).set({
-            "createdAt": now, "since": since, "articles": len(arts), "events": events,
+            "createdAt": now, "since": since, "articles": len(arts), "events": events, **th_note,
             "edition": now.astimezone(KST).strftime("%Y-%m-%d %H시"),
         })
         log(f"⑤ 사건: 기사 {len(arts)}건에서 사건 {stats.get('events', 0)}개, 두 곳 이상 {stats.get('multiEvents', 0)}개 "

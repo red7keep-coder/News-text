@@ -1,6 +1,9 @@
 """2단계 글쓰기 (기획안 4절 5 ~ 8번). 가장 최근 사건 목록(eventsets)에서 사건을 골라 글 초안을 쓴다.
 
-  ⑤ 고르기  독립 출처 두 곳 이상인 사건 중 출처가 많은 순. 지난 48시간에 이미 쓴 사건(참고 기사가 절반 넘게 겹침)은 건너뛴다
+  ⑤ 고르기  독립 출처 두 곳 이상인 사건, 그다음 1급 한 곳 사건(eligible 사실이 있는 것, 70절 R99) — 출처가 많은 순.
+            글 재료는 eligible 사실 줄만, 사건의 주된 주체와 다른 일인 줄은 뺀다(71절 Q58). 1급 한 곳 줄의 숫자는 쓸 수 있다.
+            지난 7일 글과 thread 가 같으면 새 사실이 있을 때만 같은 thread 로 쓴다(71절 R100 ②, 블로그가 앞 글 주소에 고쳐 씀).
+            thread 가 없는 지난 48시간 글과는 지금처럼 참고 기사가 절반 넘게 겹치면 건너뛴다
   ⑥ 쓰기    사건의 사실 목록과 '독립 출처 두 곳 이상이 맞춘 숫자'만 재료로 준다. 기사 본문은 주지 않는다
   ⑦ 검사    재료에 없는 숫자 · 한 곳만 쓴 숫자 · 매수 · 매도 권유 · 기사 제목과 겹침 · 문체 · 분량을 코드로 보고,
             걸리면 이유를 붙여 고쳐 쓰게 한다 (쓰기 포함 최대 WRITE_TRIES번)
@@ -31,6 +34,7 @@ import links
 import llm
 import names
 import number_style
+import threads
 
 KST = timezone(timedelta(hours=9))
 WRITE_MODELS = [m.strip() for m in (os.environ.get("GEMINI_WRITE_MODELS") or "gemini-4-hydrogen,gemini-3.6-flash").split(",")
@@ -79,10 +83,10 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
 재료에 나오는 사람 (어떻게 쓸지, 아래 '사람' 규칙에 따라 정해 둠):
 {people}
 
-글에 쓸 수 있는 숫자 (독립 출처 두 곳 이상이 같은 값을 씀):
+글에 쓸 수 있는 숫자 (독립 출처 두 곳 이상이 같은 값을 썼거나, 1급 언론사 한 곳이 쓴 값):
 {agreed}
 
-글에 쓰면 안 되는 숫자 (한 곳만 씀):
+글에 쓰면 안 되는 숫자 (1급이 아닌 한 곳만 씀):
 {single}
 
 규칙:
@@ -395,7 +399,8 @@ def materials(ev, today=None):
         facts.append(f"- {w}" + (f" ({' · '.join(extra)})" if extra else ""))
     agreed = [n for n in ev.get("numbers", []) if n.get("agreed")]
     single = [n for n in ev.get("numbers", []) if not n.get("agreed")]
-    line = lambda n: f"- {n['name']} : {n['value']}{n['unit']}" + (f" ({n.get('sources', len(n.get('outlets', [])))}곳)" if n.get("agreed") else "")
+    line = lambda n: f"- {n['name']} : {n['value']}{n['unit']}" + (" (1급 한 곳)" if n.get("oneGrade") else
+                                                                     f" ({n.get('sources', len(n.get('outlets', [])))}곳)" if n.get("agreed") else "")
     ok_set = set().union(*[_digits(n["value"]) for n in agreed]) if agreed else set()
     bad_set = (set().union(*[_digits(n["value"]) for n in single]) if single else set()) - ok_set
     fact_text = " ".join(seen) + " " + " ".join(f.get("when") or "" for f in ev.get("facts", []))
@@ -776,14 +781,103 @@ def event_key(ev):
     return sorted({s.get("url") for s in ev.get("sources", []) if s.get("url")})
 
 
-def pick(events, recent_keys, n):
-    out = []
-    for ev in sorted((e for e in events if not e.get("single")),
-                     key=lambda e: (-e.get("sourceCount", 0), -e.get("agreedNumbers", 0), -len(e.get("facts", [])))):
-        k = set(event_key(ev))
-        if any(k and len(k & r) * 2 > len(k) for r in recent_keys):
+def _num_key(n):
+    return re.sub(r"[\s,]", "", f"{n.get('value', '')}{n.get('unit', '')}")
+
+
+def _same_subj(a, b):
+    return a == b or (len(a) >= 2 and len(b) >= 2 and (a in b or b in a))
+
+
+def prep(ev):
+    """70절 R99 · 71절 Q58: 글 재료로 넘길 사건. (사건 | None, 뺀 줄 수)
+    ① 사실 줄 = eligible 줄만(칸이 없는 옛 사건 목록은 그대로) ② 사건의 주된 주체(가장 많은 줄의 subject)와 주체가 다르고
+    대상도 겹치지 않는 줄은 뺀다(묶기 잘못으로 다른 일이 섞인 것) ③ 1급 한 곳 줄의 숫자는 쓸 수 있는 숫자로 옮긴다."""
+    rows = ev.get("facts", [])
+    if any("eligible" in f for f in rows):
+        rows = [f for f in rows if f.get("eligible")]
+    subj = Counter(threads.norm(f.get("subject")) for f in rows if len(threads.norm(f.get("subject"))) >= 2)
+    dropped = 0
+    if subj:
+        main = subj.most_common(1)[0][0]
+        objs = {threads.norm(f.get("object")) for f in rows
+                if _same_subj(threads.norm(f.get("subject")), main) and len(threads.norm(f.get("object"))) >= 2}
+        keep = []
+        for f in rows:
+            sj, ob = threads.norm(f.get("subject")), threads.norm(f.get("object"))
+            if len(sj) >= 2 and not _same_subj(sj, main) and not (len(ob) >= 2 and objs and threads._obj_rel({ob}, objs) != "none"):
+                dropped += 1
+                continue
+            keep.append(f)
+        rows = keep
+    if not rows:
+        return None, dropped
+    one = {_num_key(n) for f in rows if f.get("oneGrade") for n in f.get("numbers") or []}
+    numbers = [dict(n, agreed=True, oneGrade=True) if not n.get("agreed") and _num_key(n) in one else n
+               for n in ev.get("numbers", [])]
+    return dict(ev, facts=rows, numbers=numbers), dropped
+
+
+def material(ev):
+    """글 재료 사실 줄의 꼴(주체 · 대상 · 숫자 · 문장) — 지난 글과 새 사실이 있는지 견줄 때 쓴다 (71절 R100 ②). posts 에만 둔다."""
+    seen, out = set(), []
+    for f in ev.get("facts", []):
+        sig = (threads.norm(f.get("subject")), threads.norm(f.get("object")),
+               tuple(sorted({_num_key(n) for n in f.get("numbers") or []})), threads.norm(f.get("what"))[:80])
+        if sig not in seen:
+            seen.add(sig)
+            out.append({"s": sig[0], "o": sig[1], "n": list(sig[2]), "w": sig[3]})
+    return out
+
+
+def _covered(m, past):
+    """사실 줄 m 이 지난 글 재료에 이미 있나: 주체 · 대상이 같고, 숫자가 모두 지난 재료에 있거나(숫자가 있을 때) 문장이 많이 닮음.
+    주체 · 대상 · 숫자가 같아도 숫자 없는 다음 단계(공개 → 양산)는 문장이 달라 새 사실로 본다 — 다음 소식이 사라지지 않게."""
+    for p in past:
+        if m["s"] and p["s"] and not _same_subj(m["s"], p["s"]):
             continue
-        out.append(ev)
+        if m["o"] and p["o"] and threads._obj_rel({m["o"]}, {p["o"]}) != "same":
+            continue
+        if (m["n"] and set(m["n"]) <= set(p["n"])) or SequenceMatcher(None, m["w"], p["w"]).ratio() >= 0.6:
+            return True
+    return False
+
+
+def new_facts(ev, past):
+    return [m for m in material(ev) if not _covered(m, past)]
+
+
+def pick(events, recent, n, thread_posts=None, failed=False, tally=None):
+    """⑤ 고르기 (70절 R99 · R100): 2곳 이상 사건 먼저, 그다음 1급 한 곳 사건(eligible 사실이 있는 것). 곳 수 많은 순.
+    recent: [(참고 기사 주소 집합, thread)] 지난 DEDUP_HOURS 글 — 주소 절반 겹침 거르기는 thread 없는 글(첫 적용 전)과만,
+    이번 사건에 thread 가 없으면 모든 글과. thread_posts: {thread: 지난 7일 글 재료} — 같은 thread 면 새 사실이 있을 때만 쓴다.
+    failed: 이번 회차 thread 고르기 호출이 실패 → 1급 한 곳 사건은 쓰지 않는다(71절)."""
+    thread_posts = thread_posts or {}
+    tally = tally if tally is not None else Counter()
+    out = []
+    cands = (e for e in events if not e.get("single") or any(f.get("eligible") for f in e.get("facts", [])))
+    for ev in sorted(cands, key=lambda e: (bool(e.get("single")), -e.get("sourceCount", 0), -e.get("agreedNumbers", 0),
+                                           -len(e.get("facts", [])))):
+        one = bool(ev.get("single"))
+        if one and failed:
+            tally["failedSkip"] += 1
+            continue
+        th = ev.get("thread")
+        k = set(event_key(ev))
+        if any(k and len(k & r) * 2 > len(k) for r, rth in recent if not (th and rth)):
+            continue
+        p, dropped = prep(ev)
+        tally["subjectDropped"] += dropped
+        if p is None:
+            tally["noRows"] += 1
+            continue
+        if th and th in thread_posts:
+            if not new_facts(p, thread_posts[th]):
+                tally["noNew"] += 1                     # 71절 R100 ② (나): 새 사실 없음 = 겹치는 글
+                continue
+            tally["continued"] += 1                     # (가): 새 글을 쓰고 같은 thread → 블로그가 앞 글 주소에 고쳐 씀
+        tally["one"] += one
+        out.append(p)
         if len(out) >= n:
             break
     return out
@@ -803,6 +897,7 @@ def to_blog(blog_db, doc_id, post, ev, today, now):
         "cat": ev.get("cat"), "direction": ev.get("direction"), "stage": ev.get("stage"),
         "stocks": top_stocks(ev), "sector": top_sector(ev), "slug": slug, "version": BLOG_VERSION,
         "event": links.event_name(ev),                  # 28절 R36: facts · headlines의 event와 같은 이름
+        **({"thread": ev["thread"]} if ev.get("thread") else {}),   # 69절 R97 · 71절: 같은 thread 면 블로그가 앞 글 주소에 고쳐 씀
     })
     return slug
 
@@ -840,11 +935,24 @@ def main():
         return
     es = sets[0].to_dict()
     since = now - timedelta(hours=DEDUP_HOURS)
-    recent = [set(d.to_dict().get("eventKey", [])) for d in
-              db.collection("posts").where(filter=FieldFilter("createdAt", ">=", since)).stream()]
-    chosen = pick(es.get("events", []), recent, n)
-    log(f"⑤ 고르기: 사건 {len(es.get('events', []))}개 중 독립 출처 두 곳 이상 "
-        f"{sum(1 for e in es.get('events', []) if not e.get('single'))}개, 이미 쓴 사건 빼고 {len(chosen)}편 쓰기 (목표 {n}편)")
+    recent, thread_posts = [], {}
+    for d in db.collection("posts").where(filter=FieldFilter("createdAt", ">=", now - timedelta(days=threads.DAYS))).stream():
+        p = d.to_dict()
+        if p.get("createdAt") and p["createdAt"] >= since:
+            recent.append((set(p.get("eventKey", [])), p.get("thread") or ""))
+        if p.get("thread") and p.get("status") == "초안":
+            thread_posts.setdefault(p["thread"], []).extend(p.get("material") or [])
+    tally = Counter()
+    events = es.get("events", [])
+    chosen = pick(events, recent, n, thread_posts, bool(es.get("threadFailed")), tally)
+    log(f"⑤ 고르기: 사건 {len(events)}개 중 독립 출처 두 곳 이상 {sum(1 for e in events if not e.get('single'))}개 · "
+        f"1급 한 곳 {sum(1 for e in events if e.get('single') and any(f.get('eligible') for f in e.get('facts', [])))}개, "
+        f"이미 쓴 사건 빼고 {len(chosen)}편 쓰기 (목표 {n}편)")
+    ts = es.get("threadStats") or {}
+    log(f"   70절 R101: 1급 한 곳 사건 글 {tally['one']}편 · 같은 회차 합친 사건 {ts.get('merged', 0)}개 · "
+        f"지난 글과 같은 thread 로 쓰는 글 {tally['continued']}편 · 새 사실 없어 안 쓴 사건 {tally['noNew']}개 · "
+        f"주체가 달라 뺀 사실 줄 {tally['subjectDropped']}개(줄이 안 남은 사건 {tally['noRows']}개)"
+        + (f" · thread 호출 실패로 건너뛴 1급 한 곳 사건 {tally['failedSkip']}개" if tally["failedSkip"] else ""))
     today = now.astimezone(KST)
     stats = {"ok": 0, "failed": 0, "skipped": 0, "blog": 0}
     for i, ev in enumerate(chosen):
@@ -871,6 +979,8 @@ def main():
             "agreedNumbers": [n for n in ev.get("numbers", []) if n.get("agreed")],
             "sources": shown_sources(ev),
             "eventKey": event_key(ev), "edition": es.get("edition"), "run": str(run_id), "createdAt": now,
+            "thread": ev.get("thread", ""), "firstSeen": ev.get("firstSeen", ""), "oneGrade": bool(ev.get("single")),
+            "material": material(ev),                   # 71절 R100 ②: 다음 글이 새 사실이 있는지 견줄 재료 꼴 (비공개)
         })
         if not issues and blog_db is not None:
             try:
