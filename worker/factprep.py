@@ -175,6 +175,16 @@ def num_key(v):
     return norm_num(v) if x is None else f"{x:.6f}".rstrip("0").rstrip(".")
 
 
+def body_keys(n):
+    """본문 숫자와 견줄 열쇠들: 값 그대로 + 단위 앞머리(조 · 억 · 만 · 천)를 붙인 값.
+    사실 줄은 '2655' · '억원' 으로 적고 본문은 '2655억원' 이라, 값만 견주면 본문에 있는데도 없다고 나온다(12-16 HD현대일렉트릭 표본)."""
+    head = re.match(r"[조억만천]+", str(n.get("unit") or ""))
+    keys = {num_key(n["value"])}
+    if head:
+        keys.add(num_key(norm_num(n["value"]) + head.group()))
+    return keys
+
+
 def agreed_numbers(facts, extra=()):
     """기사 두 곳 이상이 같은 값을 쓴 숫자의 열쇠 집합 (사실의 article 칸으로 센다). extra = 따로 확인된 값."""
     seen = {}
@@ -191,7 +201,7 @@ def verify_numbers(facts, body):
     """숫자마다 기사 본문에 그 값이 실제로 있는지 본다(in_body). 값으로 견준다: '325,000' = 본문의 '32만5천'.
     한 곳 숫자를 쓰려면 꼭 필요하다 — 두 곳 규칙이 걸러 주던 'AI가 잘못 옮긴 숫자'를 이것이 대신 거른다."""
     have = {num_key(x) for x in _BODY_NUM.findall(body or "")}
-    return [dict(f, numbers=[dict(n, in_body=num_key(n["value"]) in have) for n in f.get("numbers") or []]) for f in facts]
+    return [dict(f, numbers=[dict(n, in_body=bool(body_keys(n) & have)) for n in f.get("numbers") or []]) for f in facts]
 
 
 def usable_numbers(facts, grades, extra=()):
@@ -348,11 +358,11 @@ def locate(facts, body):
     out = []
     for i, f in enumerate(facts, 1):
         q = ((f.get("quote") or {}).get("text") or "").translate(_Q)
-        vals = [to_number(n["value"]) for n in f.get("numbers") or []]
+        vals = [body_keys(n) for n in f.get("numbers") or []]
         best = (0, 0, 0, "", 0)
         for k, (pi, s) in enumerate(sents, 1):
-            have = {to_number(x) for x in _BODY_NUM.findall(s)}
-            hard = (10 if q and q[:20] in s else 0) + 10 * sum(1 for v in vals if v is not None and v in have)
+            have = {num_key(x) for x in _BODY_NUM.findall(s)}
+            hard = (10 if q and q[:20] in s else 0) + 10 * sum(1 for v in vals if v & have)
             ov = _overlap(s, f.get("what") or "")
             soft = (0.5 if f.get("when_text") and f["when_text"] in s else 0) + ov
             if hard + soft > best[0]:
