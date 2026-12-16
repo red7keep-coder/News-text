@@ -1,0 +1,59 @@
+name: mapback
+
+# 재료 줄 지난 회차 소급 (worker/map_backfill.py, 72절 R102 ~ R106). 손으로만 건다.
+# 블로그 저장소 headlines · facts 가운데 map_line 칸이 없는 문서에 지금 회차와 같은 판정을 붙이고 map_back 에 붙인 날을 적는다.
+# 회차당 AI 호출 상한(max_calls)까지만 하고, 정기 회차 시간대(KST 05:50 ~ 06:30 · 06:50 ~ 07:50 · 11:40 ~ 12:30 ·
+# 15:35 ~ 16:30 · 17:20 ~ 18:20)에는 시작하지도 이어 가지도 않는다. 남은 문서는 다음 회차가 이어 한다.
+on:
+  workflow_dispatch:
+    inputs:
+      max_calls:
+        description: "회차당 AI 호출 상한 (비우면 200)"
+        type: string
+        default: ""
+      mode:
+        description: "run = 붙여 씀 · dry = 판정만(쓰지 않음) · count = 소급한 줄 세기(R106 답용)"
+        type: choice
+        options: [run, dry, count]
+        default: run
+
+concurrency:
+  group: mapback
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  mapback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: worker/requirements.txt
+
+      - run: pip install -r worker/requirements.txt
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SERVICE_ACCOUNT }}
+
+      - name: 재료 줄 소급
+        working-directory: worker
+        run: python map_backfill.py
+        env:
+          PYTHONUNBUFFERED: "1"
+          MAX_CALLS: ${{ inputs.max_calls }}
+          DRY: ${{ inputs.mode == 'dry' && '1' || '' }}
+          COUNT: ${{ inputs.mode == 'count' && '1' || '' }}
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BLOG_PROJECT: ${{ vars.BLOG_PROJECT }}
+          BLOG_DATABASE: ${{ vars.BLOG_DATABASE }}
