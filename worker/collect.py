@@ -508,7 +508,11 @@ def merge_events(kept, stats, prev=None):
         except llm.LLMError:
             stats["mergeFailed"] = True
             continue
-        for g in (out or {}).get("groups", []) if isinstance(out, dict) else []:
+        groups = llm.json_rows(out, "groups")
+        if groups is None:                              # 받을 수 없는 꼴 — 실패로 센다
+            stats["mergeFailed"] = True
+            continue
+        for g in groups:
             try:
                 idx = list(dict.fromkeys(int(i) for i in g if 0 <= int(i) < len(part)))   # 모델 순서 (맨 앞 = 대표 이름)
             except (TypeError, ValueError):
@@ -1144,7 +1148,11 @@ def extract_facts(chosen, texts, stats):
         except llm.LLMError:
             stats["factBatchesFailed"] += 1
             continue
-        rows = [a for a in (out or {}).get("articles", []) if isinstance(a, dict)] if isinstance(out, dict) else []
+        rows = llm.json_rows(out, "articles")
+        if rows is None:                                # 받을 수 없는 꼴 — 소리 없이 버리지 않고 실패로 센다
+            stats["factBatchesFailed"] += 1
+            continue
+        rows = [a for a in rows if isinstance(a, dict)]
         got = {str(a.get("id")): a.get("facts") or [] for a in rows}
         outs = {str(a.get("id")): a.get("outlooks") or [] for a in rows}
         for c in batch:

@@ -49,6 +49,23 @@ def _count_error(what):
     stats["errors"][what] = stats["errors"].get(what, 0) + 1
 
 
+def json_rows(out, key):
+    """답 → 목록. {key:[...]} 꼴도, 맨 위 목록 [...] 꼴(12-18: 3.1 lite 가 이렇게 답함)도 받는다.
+    열쇠 이름이 다르면 목록 값이 하나뿐일 때만 그것을 쓴다. 받을 수 없는 꼴이면 None (부른 쪽이 실패로 센다)."""
+    if isinstance(out, list):
+        return out
+    if isinstance(out, dict):
+        v = out.get(key)
+        if isinstance(v, list):
+            return v
+        if not out or (key in out and v is None):   # {} · {key: null} = 없음 (실패 아님)
+            return []
+        lists = [v for v in out.values() if isinstance(v, list)]
+        if len(lists) == 1:
+            return lists[0]
+    return None
+
+
 def extract_json(text):
     text = (text or "").strip()
     m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)

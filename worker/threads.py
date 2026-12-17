@@ -215,7 +215,11 @@ def assign(events, past, today, showable):
         stats["calls"] = 1
         try:
             out = llm.generate_json(ASK_PROMPT.format(blocks="\n\n".join(blocks)), max_out=4096)
-            for row in (out or {}).get("same", []) if isinstance(out, dict) else []:
+            same = llm.json_rows(out, "same")
+            if same is None:                            # 받을 수 없는 꼴 — 실패와 같게 둔다
+                stats["failed"] = True
+                same = []
+            for row in same:
                 try:
                     k = int(row.get("event"))
                 except (TypeError, ValueError, AttributeError):
