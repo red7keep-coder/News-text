@@ -27,6 +27,7 @@ from difflib import SequenceMatcher
 
 import links as links_mod
 import llm
+import material_dir
 import material_map
 import threads
 import names
@@ -763,7 +764,12 @@ def link_threads(db, events, now, same):
     return out
 
 
-def blog_event(ev, post="", mmap=None):
+def map_unit(row):
+    """73절: 블로그 사건 줄의 재료 줄 단위 — 사건 이름 + 블로그로 보내는 사실 줄."""
+    return material_map.unit_of_event_facts(row["event"], [f["what"] for f in row["facts"]])
+
+
+def blog_event(ev, post="", mmap=None, dmap=None):
     ev = dict(ev, facts=[_ko_fact(f) for f in ev["facts"]])
     rows = {}
     for f in ev["facts"]:
@@ -798,22 +804,27 @@ def blog_event(ev, post="", mmap=None):
             d = info.setdefault(st["name"], {"name": st["name"], "code": ""})
             d["code"] = d["code"] or st.get("code", "")
     sectors = Counter(f["sector"].strip() for f in ev["facts"] if f.get("sector", "").strip())
-    return {"event": ev.get("event") or ev["title"], "cat": ev["cat"], "direction": ev["direction"], "stage": ev["stage"],
+    row = {"event": ev.get("event") or ev["title"], "cat": ev["cat"], "direction": ev["direction"], "stage": ev["stage"],
             "sourceCount": ev["sourceCount"], "outletCount": ev["outletCount"], "single": ev["single"],
             "scheduled": bool(ev.get("scheduled")), "surprise": ev.get("surprise", 0),
             "stocks": [info[n] for n, _ in stocks.most_common(10)],
             "sector": sectors.most_common(1)[0][0] if sectors else "",
             "numbers": [{k: n[k] for k in ("name", "value", "unit", "kind", "sources", "agreed")} for n in ev["numbers"]],
             "facts": facts, "post": post or "", "_tally": tally,
-            **({"thread": ev["thread"], "firstSeen": ev.get("firstSeen", "")} if ev.get("thread") else {}),   # 69절 R94
-            **(mmap.get(material_map.unit_of_event(ev.get("event") or ev["title"])[0], MAP_EMPTY) if mmap is not None else {})}
+            **({"thread": ev["thread"], "firstSeen": ev.get("firstSeen", "")} if ev.get("thread") else {})}   # 69절 R94
+    if mmap is not None:                                # 62절 재료 줄 · 73절 사실 줄과 함께
+        k = map_unit(row)[0]
+        row.update(mmap.get(k, MAP_EMPTY))
+        if dmap is not None:                            # 73절: 대상마다 방향
+            row["map_dirs"] = dmap.get(k, [])
+    return row
 
 
-def write_facts(blog_db, run_id, events, copied_dropped, now, links=None, mmap=None):
+def write_facts(blog_db, run_id, events, copied_dropped, now, links=None, mmap=None, dmap=None):
     """facts/{실행 번호}-{n}: 사건 전부, 문서 크기 FACTS_DOC_BYTES마다 나눈다 (버리지 않음).
     links: {사건 이름: 글 slug} (28절 R37). 같은 실행의 글은 write.py가 쓴 뒤 다시 붙인다."""
     links = links or {}
-    rows = [blog_event(e, links.get(links_mod.event_name(e), ""), mmap) for e in events if e["facts"]]
+    rows = [blog_event(e, links.get(links_mod.event_name(e), ""), mmap, dmap) for e in events if e["facts"]]
     tallies = [r.pop("_tally") for r in rows]                       # 67절 로그: 1급 한 곳이라 실린 줄 · 숫자 값이 달라 뺀 줄
     big = [r for r in rows if r["sourceCount"] >= 3]                 # 47절 · 48절 확인 수치: 3곳 이상 사건의 2곳 이상 사실 줄
     lines = sorted(sum(1 for f in r["facts"] if f["sources"] >= 2) for r in big)
@@ -1697,21 +1708,38 @@ def main():
                 posts = [] if US else links_mod.recent_posts(db, blog_db, now)        # 28절 R37: 지난 36시간 글 (미국은 글 없음)
                 links = links_mod.assign(events, posts) if posts else {}
                 stats["factsLinked"] = len(links)
-                emap = None
-                if not US:                                # 62절 R85: 사건마다 재료 줄
+                emap = dmap = None
+                if not US:                                # 62절 R85: 사건마다 재료 줄 (73절: 사실 줄과 함께)
                     try:
                         t6 = tok_snap()
-                        units = {}
+                        units, rows = {}, {}
                         for e in events:
                             if e["facts"]:
-                                k, src, text = material_map.unit_of_event(e.get("event") or e["title"])
+                                r = blog_event(e)
+                                if not r["facts"]:
+                                    continue
+                                k, src, text = map_unit(r)
                                 units.setdefault(k, (src, text))
+                                rows.setdefault(k, r)
                         emap = material_map.label(units, map_names(None, events), db, now)
                         log("   재료 줄(62절): " + map_tally("사건", list(emap.values()), len(units), stats) + tok_since(t6)
                             + f", 오래된 답 {material_map.prune(db, now)}개 지움")
+                        try:                              # 73절: 대상마다 방향 (AI 는 움직임만, 방향은 8절 표로)
+                            t7 = tok_snap()
+                            dmap = material_dir.label({k: material_dir.event_input(r, emap[k]["map_line"]) for k, r in rows.items()},
+                                                      db, now)
+                            ds = material_dir.stats
+                            stats["materialDir"] = {"dirs": material_dir.tally(dmap), **dict(ds)}
+                            log(f"   재료 방향(73절): 사건 {len(dmap)}개 · 대상 {sum(len(v) for v in dmap.values())}개 "
+                                f"{material_dir.tally(dmap)} (앞 회차 답 {ds['cached']} · 다시 물음 {ds['retried']} · "
+                                f"호출 {ds['calls']}번 · 호출 실패 {ds['callFailed']} · AI 실패 {ds['failed']})" + tok_since(t7)
+                                + f", 오래된 답 {material_dir.prune(db, now)}개 지움")
+                        except Exception as e:
+                            dmap = None
+                            log(f"   재료 방향을 못 붙임 ({type(e).__name__})")
                     except Exception as e:
                         log(f"   사건 재료 줄을 못 붙임 ({type(e).__name__})")
-                n, parts = write_facts(blog_db, run_id, events, stats.get("copiedDropped", 0), now, links, emap)
+                n, parts = write_facts(blog_db, run_id, events, stats.get("copiedDropped", 0), now, links, emap, dmap)
                 stats["blogFacts"] = n
                 log(f"   블로그 사건별 사실: 사건 {n}개(글 이어 붙임 {len(links)}개) → 문서 {parts}개, 오래된 문서 {prune_headlines(blog_db, now, 'facts')}개 지움")
                 b = write_facts.last
