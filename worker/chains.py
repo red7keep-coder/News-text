@@ -191,6 +191,31 @@ def _bigrams(s):
     return {s[i:i + 2] for i in range(len(s) - 1)} or ({s} if s else set())
 
 
+def _src_of(f, pool):
+    """블로그 사실 문장 하나 → 가장 비슷한 원래 사실 줄(subject · object 가 있음, 0.4 넘을 때만)."""
+    fb = _bigrams(f.get("what", ""))
+    best, score = None, 0.0
+    for x in pool:
+        xb = _bigrams(x.get("what", ""))
+        sc = len(fb & xb) / max(1, len(fb | xb))
+        if sc > score:
+            best, score = x, sc
+    return best if best and score >= 0.4 else None
+
+
+def fact_cols(row, events_facts):
+    """76절 R113: 근거 사실(f 순서)마다 object(상대방 · 대상, 원래 값) · numbers(사실 줄과 같은 꼴) · origin(출처)."""
+    facts, _ = _cited(row)
+    pool = row.get("_src") or events_facts
+    objs = []
+    for f in facts:
+        src = _src_of(f, pool)
+        objs.append(str((src or {}).get("object") or ""))
+    return {"object": objs,
+            "numbers": [[{k: n.get(k) for k in ("name", "value", "unit", "kind")} for n in f.get("numbers") or []] for f in facts],
+            "origin": [f.get("origin", "") for f in facts]}
+
+
 def key_of(row, events_facts):
     """같은 일 열쇠 = 근거 사실의 주체:대상(71절 Q57). 원래 사실 줄(subject · object 가 있음) 가운데 블로그 사실 문장과
     가장 비슷한 줄에서 — 블로그 문장은 숫자 표기 · 이름을 다듬어 글자가 그대로 같지 않다. row['_src'] = 그 사건의 원래 사실."""
@@ -328,7 +353,7 @@ def link(rows, events_facts, open_, now_iso, seen=None):
         _, fnums = _cited(row)
         base = {"date": date, "time": (row.get("first_at") or "")[11:16], "code": code, "thread": thread, "event": row.get("event", ""),
                 "map_line": row.get("map_line", ""), "chain": chain, "stage": stage or "", "key": key, "f": fnums, "by": by,
-                "next_by": next_by(row), "rcept_no": ""}
+                "next_by": next_by(row), **fact_cols(row, events_facts)}
         if by == "ai 실패":
             out.append(dict(base, cid=None, link="못 이음", prev="", gap=None))
             stats["못 이음"] += 1
