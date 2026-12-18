@@ -812,6 +812,9 @@ def blog_event(ev, post="", mmap=None, dmap=None):
             "numbers": [{k: n[k] for k in ("name", "value", "unit", "kind", "sources", "agreed")} for n in ev["numbers"]],
             "facts": facts, "post": post or "", "_tally": tally,
             **({"thread": ev["thread"], "firstSeen": ev.get("firstSeen", "")} if ev.get("thread") else {})}   # 69절 R94
+    pubs = [x.get("publishedAt") for x in ev.get("sources") or [] if isinstance(x, dict) and x.get("publishedAt")]
+    pubs = [p if isinstance(p, datetime) else datetime.fromisoformat(p) for p in pubs if isinstance(p, (datetime, str))]
+    row["first_at"] = _kst_iso(min(pubs)) if pubs else None   # 73-6: 발표 시각 = 가장 이른 기사 게시 시각(KST) — 반응 날은 블로그가 정함
     if mmap is not None:                                # 62절 재료 줄 · 73절 사실 줄과 함께
         k = map_unit(row)[0]
         row.update(mmap.get(k, MAP_EMPTY))

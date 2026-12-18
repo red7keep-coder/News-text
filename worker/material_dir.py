@@ -416,6 +416,27 @@ def directions(ev, a):
 
 # ---------- 회차에서 부르기 ----------
 
+# 73-6: 업종 이름을 블로그 이름에 맞춤 (블로그 taxonomy.py: GICS 11 업종 · 세부 업종 RECORD_SUBS, 12-18 Claude 가 정함).
+# AI 프롬프트 · 8절 규칙은 시험한 이름(SECTORS) 그대로 두고, 블로그로 낼 때만 바꾼다. 값 = (블로그에 낼 이름, GICS 11 업종)
+SECTOR_OUT = {
+    "반도체": ("반도체", "기술"), "AI·소프트웨어": ("소프트웨어", "기술"), "금융": ("금융", "금융"),
+    "에너지": ("에너지", "에너지"), "바이오": ("바이오", "헬스케어"), "항공": ("항공사", "산업재"),
+    "방산": ("항공 우주 · 방산", "산업재"), "건설": ("건설", "산업재"), "조선": ("조선", "산업재"),
+    "화학": ("화학", "소재"), "철강": ("철강", "소재"), "자동차": ("자동차", "경기 소비재"),
+    "유통": ("소매", "경기 소비재"), "화장품": ("화장품", "필수 소비재"), "통신": ("통신", "커뮤니케이션"),
+    "게임": ("게임", "커뮤니케이션"), "수출": ("수출", ""),          # 수출 = 여러 업종에 걸친 묶음(환율 규칙) — 위 업종 없음
+}
+
+
+def to_blog(o):
+    """판정 한 줄 → 블로그 칸. 업종이면 블로그 이름 · group(GICS 11)."""
+    o = {k: v for k, v in o.items() if k != "votes"}
+    if o.get("kind") == "업종":
+        name, group = SECTOR_OUT.get(o["target"], (o["target"], ""))
+        o.update(target=name, group=group)
+    return o
+
+
 def event_input(row, line):
     """블로그로 보내는 사건 줄(collect.blog_event) → 판정 입력. 사실 번호 F1 ~ 는 row['facts'] 차례 그대로(블로그 f 와 같음)."""
     facts = []
@@ -510,7 +531,7 @@ def label(evs, db=None, now=None):
                 dirs = [{"target": "", "kind": "", "code": "", "dir": "모름", "why": "AI 실패", "f": []}]
             else:
                 stats["ai"] += 1
-                dirs = [{k2: v for k2, v in o.items() if k2 != "votes"} for o in directions(e, a)]
+                dirs = [to_blog(o) for o in directions(e, a)]
                 new[ck] = dirs
             for k in todo[ck]:
                 res[k] = dirs
