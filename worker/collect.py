@@ -16,6 +16,7 @@
   대신 이미 사실을 뽑은 기사는 어느 회차도 본문을 다시 받지 않는다 (31절 R41, articles에 있는 기사)
 공개 로그: 건수 · 글자 수 · 호출 수만. 언론사 이름 · 주소 · 제목 · 본문 · AI 입출력은 찍지 않는다.
 """
+import functools
 import hashlib
 import html
 import json
@@ -601,10 +602,19 @@ def dedupe_titles(kept):
     return [(kept[i], dropped) for i, _, dropped in sorted(heads, key=lambda h: h[0])]
 
 
-def headline_items(kept, names, now, stocks=None, stats=None, mmap=None):
+@functools.lru_cache(maxsize=1)
+def _code_of_name():
+    """{상장 이름(띄어쓰기 없앰): 코드} — 회차에 한 번 받는 블로그 종목 목록(write.stock_names)에서."""
+    import write
+    return {re.sub(r"\s", "", n): c for c, n in write.stock_names().items()}
+
+
+def headline_items(kept, names, now, stocks=None, stats=None, mmap=None, ev_of=None):
     """고르기를 통과한 제목 → headlines 항목. 본문 · 사실은 넣지 않는다 (요청-알파스코프-뉴스-글-발행 10 · 11절).
     같은 제목은 하나만 넘기고, 뺀 기사에 붙은 종목은 남긴 기사로 옮긴다 (21절 R25).
-    mmap: 62절 재료 줄 {열쇠: 칸 네 개} — 있으면 기사마다 map_line · map_who · map_cand · map_by 를 붙인다."""
+    mmap: 62절 재료 줄 {열쇠: 칸 네 개} — 있으면 기사마다 map_line · map_who · map_cand · map_by 를 붙인다.
+    ev_of: {기사 id: 사건 판정} — 본문 사실이 든 사건(⑤)에 속한 제목은 제목 판정 대신 그 사건의 재료 줄 · 대상별 방향
+    (map_dirs) · 사건 이름(map_event)을 물려받는다(map_from "사건"). 나머지는 제목 판정(map_from "제목")."""
     stocks = stocks or {}
     rows = dedupe_titles(kept)
     if stats is not None:
@@ -621,6 +631,82 @@ def headline_items(kept, names, now, stocks=None, stats=None, mmap=None):
                     "stocks": list(st.values())[:5]})
         if mmap is not None:
             out[-1].update(mmap.get(material_map.unit_of_headline(out[-1]["title"], c["event"])[0], MAP_EMPTY))
+            out[-1]["map_from"] = "제목"
+            if ev_of is not None:                         # ⑤ 뒤 다시 쓸 때: 사실 없는 제목도 사건과 같은 꼴 방향
+                out[-1]["map_dirs"] = title_dirs(out[-1]["dirs"], out[-1]["stocks"], _code_of_name())
+        e = next((ev_of[i] for i in [c["id"]] + dropped if i in ev_of), None) if ev_of else None
+        if e:
+            out[-1].update(e, map_from="사건")
+    if stats is not None and ev_of is not None:
+        stats["headlinesFromEvent"] = sum(1 for x in out if x.get("map_from") == "사건")
+    return out
+
+
+MARKET_WORDS = {"시장", "증시", "국내증시", "한국증시", "코스피", "코스닥", "주식시장", "국내주식", "코스피지수", "코스닥지수", "국내시장"}
+SECTOR_ALIAS = {"은행": "금융", "저축은행": "금융", "보험": "금융", "증권": "금융", "카드": "금융", "금융지주": "금융",
+                "건설": "건설", "AI": "AI·소프트웨어", "소프트웨어": "AI·소프트웨어", "인공지능": "AI·소프트웨어",
+                "제약": "바이오", "제약바이오": "바이오", "바이오": "바이오", "K뷰티": "화장품", "뷰티": "화장품", "화장품": "화장품",
+                "정유": "에너지", "항공사": "항공", "자동차": "자동차", "완성차": "자동차", "조선": "조선", "반도체": "반도체",
+                "방산": "방산", "방위산업": "방산", "게임": "게임", "통신": "통신", "유통": "유통", "철강": "철강", "화학": "화학",
+                "석유화학": "화학", "에너지": "에너지", "항공": "항공", "수출": "수출", "금융": "금융", "금융권": "금융"}
+_SECTOR_TAIL = re.compile(r"(업계|업종|산업|관련주|주|株|업|사)$")
+NOT_TARGET = re.compile(r"환율|달러|엔화|위안화|유로화|금리|물가|유가|국채|채권|^비트코인|^이더리움|^코인$|^가상자산|금값|^금$|은값|원자재|"
+                        r"연준|^Fed$|FOMC|^한은$|^한국은행|중앙은행|일본은행|^BOJ$|^ECB$|^정부$|당국$|^금융위|^금감원|^공정위|^국회$|"
+                        r"중소기업|소상공인|자영업|^가계|부동산|집값|아파트|미국증시|뉴욕증시|^나스닥|^다우$|^다우지수|^S&P|일본증시|"
+                        r"중국증시|홍콩증시|유럽증시|해외증시|^기업$|^기업들$|^증권가$|^투자자$|^개미$|^외국인$|^기관$")
+SECTOR_ONLY = re.compile(r"(업계|업종|관련주|테마주)$|^[가-힣A-Za-z]{1,3}주$")   # 보안 업계 · 로봇주 — 73절 업종 목록에 없는 업종은 뺌
+NAME_ALIAS = {"네이버": "NAVER", "KAI": "한국항공우주", "포스코홀딩스": "POSCO홀딩스", "포스코": "POSCO홀딩스", "현대자동차": "현대차",
+              "LG엔솔": "LG에너지솔루션", "삼바": "삼성바이오로직스", "삼성바이오": "삼성바이오로직스", "SKT": "SK텔레콤",
+              "엔씨": "엔씨소프트", "NC": "엔씨소프트", "하이닉스": "SK하이닉스", "동아ST": "동아에스티"}
+
+
+def title_dirs(dirs, item_stocks, code_of):
+    """사실 없는 제목의 고르기 방향(dirs: [{who, dir}]) → 사건(73절)과 같은 꼴 map_dirs(target · kind · code · dir · why '제목' · f).
+    - 종목: 블로그 종목 목록 · 제목에 붙은 종목과 이름이 맞으면 코드, 아니면 코드 빈칸(73절도 비상장 · 해외 회사는 코드 없이 둠).
+    - 업종: 73절 업종 이름으로(은행주 · 건설사 · K-뷰티 → 금융 · 건설 · 화장품) · 시장: 코스피 · 코스닥 · 증시 → 시장.
+    - 뺌: 환율 · 금리 · 비트코인 · 연준 · 정부처럼 회사 · 업종 · 한국 시장이 아닌 대상, 해외 증시(사용자가 처음 짚은 문제).
+    - mixed = 모름. AI 호출 0: 제목을 73절 방식으로 다시 물어도 hl40 제목만 25건에서 맞음 20 · 21 대 지금 21 · 19 로 같아
+      회차마다 호출 12 ~ 30번을 더 쓰지 않음."""
+    out = []
+    for d in dirs or []:
+        raw = d.get("who") or ""
+        who = re.sub(r"\s|㈜|\(주\)|주식회사|[-·]", "", raw)
+        dr = {"up": "up", "down": "down"}.get(d.get("dir"), "모름")
+        st = next((x for x in item_stocks or [] if x.get("code") and who and (x["name"] == who or who in x["name"])), None)
+        base = _SECTOR_TAIL.sub("", who)
+        alias = NAME_ALIAS.get(who, who)
+        if st or alias in code_of:
+            o = {"target": st["name"] if st else alias, "kind": "종목", "code": st["code"] if st else code_of[alias]}
+        elif who in MARKET_WORDS:
+            o = {"target": "시장", "kind": "시장", "code": ""}
+        elif NOT_TARGET.search(who):
+            continue
+        elif who in SECTOR_ALIAS or base in SECTOR_ALIAS and base != who:
+            o = material_dir.to_blog({"target": SECTOR_ALIAS.get(who) or SECTOR_ALIAS[base], "kind": "업종", "code": ""})
+        elif SECTOR_ONLY.search(raw.replace(" ", "")) or SECTOR_ONLY.search(raw):
+            continue
+        else:
+            o = {"target": NAME_ALIAS.get(who, raw.strip()), "kind": "종목", "code": ""}
+        if all(x["target"] != o["target"] for x in out):
+            out.append(dict(o, dir=dr, why="제목", f=[]))
+    return out
+
+
+def event_judgments(events, emap, dmap):
+    """기사 id → 그 기사 사실이 든 사건의 판정(재료 줄 네 칸 · map_dirs · map_event · thread). 한 기사가 두 사건에 들면
+    출처가 많은 사건(events 는 출처 수 차례로 놓임)."""
+    out = {}
+    for e in events:
+        if not e["facts"]:
+            continue
+        r = blog_event(e, "", emap, dmap)
+        if not r["facts"] or "map_line" not in r:
+            continue
+        info = {k: r[k] for k in ("map_line", "map_who", "map_cand", "map_by") if k in r}
+        info.update(map_dirs=r.get("map_dirs", []), map_event=r["event"], **({"thread": r["thread"]} if r.get("thread") else {}))
+        for f in e["facts"]:
+            if f.get("article"):
+                out.setdefault(f["article"], info)
     return out
 
 
@@ -1587,6 +1673,7 @@ def main():
     if US:                                                # 58절 R76 · R80: 영어 요청 머리, 한국인 이름 숨김 끄기
         net.session.headers["Accept-Language"] = "en-US,en;q=0.9"
         names.HIDE = False
+    hl_args = None                                    # ④ 제목 묶음 재료 (⑤ 뒤 사건 판정 물려받아 다시 쓸 때)
     try:
         outlets = sorted((o for o in (d.to_dict() for d in db.collection("outlets").stream())   # 시장 칸이 없으면 한국
                           if o.get("enabled", True) and (o.get("market") or "kr") == MARKET),
@@ -1712,6 +1799,7 @@ def main():
                 except Exception as e:
                     log(f"   재료 줄을 못 붙임 ({type(e).__name__})")
                 write_headlines(blog_db, run_id, headline_items(kept, out_names, now, stocks, mmap=mmap), now, LIGHT)
+                hl_args = (kept, out_names, stocks, mmap)
             except Exception as e:
                 log(f"   블로그 제목 묶음에 종목을 못 붙임 ({type(e).__name__})")
         batch = db.batch()
@@ -1799,6 +1887,14 @@ def main():
                     except Exception as e:
                         log(f"   사건 재료 줄을 못 붙임 ({type(e).__name__})")
                 n, parts = write_facts(blog_db, run_id, events, stats.get("copiedDropped", 0), now, links, emap, dmap)
+                if not US and emap is not None and hl_args:   # 사실 있는 사건에 속한 제목은 사건 판정을 물려받아 다시 씀
+                    try:
+                        k_, n_, st_, m_ = hl_args
+                        write_headlines(blog_db, run_id, headline_items(k_, n_, now, st_, stats, m_, event_judgments(events, emap, dmap)),
+                                        now, LIGHT)
+                        log(f"   제목 묶음 다시 씀: 사건 판정 물려받은 제목 {stats['headlinesFromEvent']}건 · 나머지는 제목 판정")
+                    except Exception as e:
+                        log(f"   제목 묶음에 사건 판정을 못 붙임 ({type(e).__name__})")
                 if not US and emap is not None:           # 74절: 같은 일의 단계 잇기(사슬)
                     try:
                         write_chains(db, blog_db, run_id, events, emap, dmap, now, stats)
