@@ -27,6 +27,7 @@ from difflib import SequenceMatcher
 
 import links as links_mod
 import llm
+import chains as chains_mod
 import material_dir
 import material_map
 import threads
@@ -821,6 +822,24 @@ def blog_event(ev, post="", mmap=None, dmap=None):
         if dmap is not None:                            # 73절: 대상마다 방향
             row["map_dirs"] = dmap.get(k, [])
     return row
+
+
+def write_chains(db, blog_db, run_id, events, emap, dmap, now, stats):
+    """74절 R107 · R108: 사건 줄 → 사슬 줄(블로그 chains/{실행 번호}-1, 덧붙이기만) · 열린 사슬(collector chains/{cid})."""
+    t0 = tok_snap()
+    rows = [dict(r, _src=e["facts"]) for e, r in ((e, blog_event(e, "", emap, dmap)) for e in events if e["facts"]) if r["facts"]]
+    facts = [f for e in events for f in e["facts"]]
+    open_, seen = chains_mod.load(db)
+    out = chains_mod.link(rows, facts, open_, now.isoformat(), seen)
+    removed = chains_mod.prune(open_, now, seen)
+    chains_mod.save(db, open_, removed, seen)
+    if out:
+        blog_db.collection("chains").document(f"{run_id}-1").set({
+            "run": str(run_id), "part": 1, "parts": 1, "createdAt": now, "version": 1, "count": len(out), "rows": out})
+    today = now.astimezone(KST).strftime("%Y-%m-%d")
+    stats["chains"] = {"rows": len(out), **dict(chains_mod.stats)}
+    log("   " + chains_mod.tally_line(out, open_, today) + f" (단계 코드 {chains_mod.stats['code']} · AI {chains_mod.stats['ai']} · "
+        f"다시 실림 {chains_mod.stats['repeat']}){tok_since(t0)}")
 
 
 def write_facts(blog_db, run_id, events, copied_dropped, now, links=None, mmap=None, dmap=None):
@@ -1743,6 +1762,11 @@ def main():
                     except Exception as e:
                         log(f"   사건 재료 줄을 못 붙임 ({type(e).__name__})")
                 n, parts = write_facts(blog_db, run_id, events, stats.get("copiedDropped", 0), now, links, emap, dmap)
+                if not US and emap is not None:           # 74절: 같은 일의 단계 잇기(사슬)
+                    try:
+                        write_chains(db, blog_db, run_id, events, emap, dmap, now, stats)
+                    except Exception as e:
+                        log(f"   사슬을 못 붙임 ({type(e).__name__})")
                 stats["blogFacts"] = n
                 log(f"   블로그 사건별 사실: 사건 {n}개(글 이어 붙임 {len(links)}개) → 문서 {parts}개, 오래된 문서 {prune_headlines(blog_db, now, 'facts')}개 지움")
                 b = write_facts.last
