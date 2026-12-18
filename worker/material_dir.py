@@ -388,7 +388,8 @@ def directions(ev, a):
             d, why = flip(d), why + " · 오르면 나쁜 값(연체 · 적자 · 손실 …)"
         if line in MARKET_LINES:
             out.append({"target": "시장", "kind": "시장", "dir": d, "why": why})
-            if a.get("sector"):                       # 시장 줄이어도 업종이 사실에 드러나면 그 업종에도 같은 방향
+            if a.get("sector") and line != "B7-1":    # 시장 줄이어도 업종이 사실에 드러나면 그 업종에도 같은 방향
+                # (전쟁 · 충돌은 업종마다 반대 — 에너지 · 방산은 시장과 거꾸로 가기 쉬워 따라 붙이지 않는다, 12-18)
                 out.append({"target": a["sector"], "kind": "업종", "dir": d, "why": why + " · 드러난 업종"})
         elif line in SECTOR_LINES:
             sec = a.get("sector") or ""
