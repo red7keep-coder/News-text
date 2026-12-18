@@ -391,6 +391,19 @@ def event_fits(title, event):
     return bool(_words(title) & _words(event))
 
 
+def subject_fits(text, name):
+    """12-18: 이름 맨 앞 낱말(주체 — 회사 · 기관)이 글에 있는가(그 낱말 두 글자 묶음의 절반 이상). event_fits 는 낱말 하나만
+    겹쳐도 맞다고 봐서, 'HK이노엔 케이캡 계약' 기사가 '삼성바이오로직스 … 계약' 이름으로 합쳐졌다('계약'이 겹침).
+    제목은 줄임말(한은 · 美 · LGD)이 많아 제목만으로는 쓰지 않고, 사실 문장(이름을 다 씀)이나 두 이름을 견줄 때 쓴다."""
+    m = re.match(r"[^\s,·]+", (name or "").strip())
+    subj = re.sub(r"[^0-9A-Za-z가-힣]", "", m.group(0)) if m else ""
+    if len(subj) < 2:
+        return True
+    t = re.sub(r"[^0-9A-Za-z가-힣]", "", text or "")
+    bg = {subj[i:i + 2] for i in range(len(subj) - 1)}
+    return sum(b in t for b in bg) * 2 >= len(bg)
+
+
 RECHECK_CHUNK = 200
 
 
@@ -534,7 +547,8 @@ def merge_events(kept, stats, prev=None):
         if hops:
             new = names[k][0]
             # 62절 R88: 합친 이름이 이 제목과 하나도 안 겹치는데 원래 이름은 겹치면, 잘못 묶인 것으로 보고 원래 이름을 둔다
-            if not US and not event_fits(c["title"], new) and event_fits(c["title"], c["event"]):
+            if not US and ((not event_fits(c["title"], new) and event_fits(c["title"], c["event"]))
+                           or (not subject_fits(c["title"], new) and subject_fits(c["title"], c["event"]))):
                 stats["mergeRejected"] = stats.get("mergeRejected", 0) + 1
             else:
                 c = dict(c, event=new)
@@ -824,6 +838,22 @@ def blog_event(ev, post="", mmap=None, dmap=None):
     return row
 
 
+OPEN_PART = 400            # 열린 사슬 한 문서에 400개(약 100KB) — Firestore 한 문서 1MB 한도 안으로
+
+
+def write_open_chains(blog_db, run_id, ov, now, today):
+    """R108 열린 사슬 목록: 블로그 chains_open/kr(머리 — run · updatedAt · date · count · parts) + kr-1 … kr-n(chains 400개씩).
+    회차마다 통째로 바꿔 쓰고, 지난 회차보다 조각이 줄면 남는 조각을 지운다. 일주일 약 120개 · 한 달 약 500개(74절 Q59)."""
+    col = blog_db.collection("chains_open")
+    parts = [ov[s:s + OPEN_PART] for s in range(0, len(ov), OPEN_PART)] or [[]]
+    old = col.document("kr").get()
+    for i, part in enumerate(parts, 1):
+        col.document(f"kr-{i}").set({"run": str(run_id), "part": i, "parts": len(parts), "chains": part})
+    for i in range(len(parts) + 1, ((old.to_dict() or {}).get("parts", 0) if old.exists else 0) + 1):
+        col.document(f"kr-{i}").delete()
+    col.document("kr").set({"run": str(run_id), "updatedAt": now, "date": today, "count": len(ov), "parts": len(parts)})
+
+
 def write_chains(db, blog_db, run_id, events, emap, dmap, now, stats):
     """74절 R107 · R108: 사건 줄 → 사슬 줄(블로그 chains/{실행 번호}-1, 덧붙이기만) · 열린 사슬(collector chains/{cid})."""
     t0 = tok_snap()
@@ -837,8 +867,7 @@ def write_chains(db, blog_db, run_id, events, emap, dmap, now, stats):
         blog_db.collection("chains").document(f"{run_id}-1").set({
             "run": str(run_id), "part": 1, "parts": 1, "createdAt": now, "version": 1, "count": len(out), "rows": out})
     today = now.astimezone(KST).strftime("%Y-%m-%d")
-    blog_db.collection("chains_open").document("kr").set({     # R108 열린 사슬 목록(회차마다 통째로 바꿔 씀, 일주일 30KB 안팎)
-        "run": str(run_id), "updatedAt": now, "date": today, "chains": chains_mod.open_view(open_, today)})
+    write_open_chains(blog_db, run_id, chains_mod.open_view(open_, today), now, today)
     stats["chains"] = {"rows": len(out), **dict(chains_mod.stats)}
     log("   " + chains_mod.tally_line(out, open_, today) + f" (단계 코드 {chains_mod.stats['code']} · AI {chains_mod.stats['ai']} · "
         f"다시 실림 {chains_mod.stats['repeat']}){tok_since(t0)}")
@@ -1484,6 +1513,11 @@ def build_events(arts, stats, same=None):
             a = fidx[x][0]
             sources[a["id"]] = {"no": a["no"], "url": a["url"], "title": a["title"], "publishedAt": a.get("publishedAt")}
         names = Counter(famous_plain(a["event"]) for a in art_list if a.get("event"))   # 36절 R53: 12-02 전 기사 이름도
+        hay = title + " " + " ".join(fidx[x][1].get("what", "") for x in ids) + " " + " ".join(a.get("title", "") for a in art_list)
+        fit = [n for n, _ in names.most_common() if US or subject_fits(hay, n)]   # 12-18: 주체가 이 사건 사실에 없는 이름은 안 씀
+        head = names.most_common(1)[0][0] if names else ""
+        if head and not fit:
+            stats["eventNameReplaced"] = stats.get("eventNameReplaced", 0) + 1
         fact_rows = []
         for k, g in enumerate(same_facts):               # 같은 사실 묶음마다 실은 곳(독립 출처) 수
             fact_rows += [dict(fidx[x][1], no=fidx[x][0]["no"], article=fidx[x][0]["id"], group=k, sources=n_src(g),
@@ -1492,7 +1526,8 @@ def build_events(arts, stats, same=None):
                                ahead=_ahead(fidx[x][1].get("when"), fidx[x][0].get("publishedAt")))
                           for x in g]
         events.append({
-            "title": title, "event": names.most_common(1)[0][0] if names else title,   # event: headlines와 같은 이름
+            "title": title, "event": fit[0] if fit else title,   # event: headlines와 같은 이름(주체가 안 맞으면 사건 제목)
+            **({"headlineEvent": head} if head and head != (fit[0] if fit else title) else {}),   # 바꾼 때 원래 headlines 이름
             "cat": cat, "outlets": outlets, "outletCount": len(outlets),
             "sourceCount": source_count, "single": source_count < 2,
             "facts": fact_rows,
