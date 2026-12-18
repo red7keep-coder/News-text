@@ -15,6 +15,7 @@
 공개 로그에는 건수만.
 """
 import hashlib
+import json
 import re
 from collections import Counter
 from datetime import datetime, timedelta
@@ -272,6 +273,11 @@ def _same_work(key, event, ch):
     return any(_ev_sim(event, e) >= 0.3 for e in ch.get("events") or [])
 
 
+def _ask_key(row):
+    """AI 단계 답 저장 열쇠 — 사건 이름 + 사실 문장이 같으면 같은 답. 값 = '시각|단계'(아님은 빈칸)."""
+    return "s" + hashlib.sha1((_norm(row.get("event", "")) + "|" + "|".join(f.get("what", "") for f in row.get("facts") or [])).encode()).hexdigest()[:10]
+
+
 def _key_strict(a, b):
     """종목 코드가 없는 사슬(정책 · 비상장)은 열쇠가 둘 다 있고 맞을 때만 같은 일."""
     return bool(a and b) and _key_ok(a, b)
@@ -289,17 +295,23 @@ def link(rows, events_facts, open_, now_iso, seen=None):
             continue
         stage, by = code_stage(chain, row)
         items.append([row, chain, stage, by])
-    todo = [(i, it[1], it[0]) for i, it in enumerate(items) if it[2] is None]
-    stats["code"] += len(items) - len(todo)
+    seen = {} if seen is None else seen
+    stats["code"] += sum(1 for it in items if it[2] is not None)
+    for it in items:                                      # 앞 회차에 AI 가 읽은 단계 — 다시 묻지 않음
+        if it[2] is None and _ask_key(it[0]) in seen:
+            got = seen[_ask_key(it[0])].split("|")[1]
+            it[2], it[3] = (got or None), "ai"
+            stats["aiCached"] += 1
+    todo = [(i, it[1], it[0]) for i, it in enumerate(items) if it[2] is None and it[3] != "ai"]
     if todo:
         got = ai_stages(todo)
         for i, _, _ in todo:
             if i in got:
                 items[i][2], items[i][3] = got[i], "ai"
+                seen[_ask_key(items[i][0])] = f"{now_iso}|{got[i] or ''}"
                 stats["ai"] += 1
             else:
                 items[i][3] = "ai 실패"
-    seen = {} if seen is None else seen
     out = []
     for row, chain, stage, by in items:
         sig, esig = _sig(row, chain, stage or ""), _esig(row, chain, stage or "")
@@ -415,12 +427,21 @@ def open_view(open_, today):
 def load(db):
     """(열린 · 최근 닫힌 사슬, 처리 표시). 처리 표시는 chain_seen/kr 문서 하나."""
     snap = db.collection("chain_seen").document("kr").get()
-    return ({d.id: d.to_dict() for d in db.collection("chains").stream()},
-            (snap.to_dict() or {}).get("seen", {}) if snap.exists else {})
+    open_ = {d.id: d.to_dict() for d in db.collection("chains").stream()}
+    _loaded.clear()
+    _loaded.update({k: _fp(v) for k, v in open_.items()})
+    return open_, (snap.to_dict() or {}).get("seen", {}) if snap.exists else {}
+
+
+_loaded = {}                                              # 읽은 때의 사슬 모습 — 바뀐 사슬만 다시 쓴다
+
+
+def _fp(ch):
+    return json.dumps(ch, ensure_ascii=False, sort_keys=True, default=str)
 
 
 def save(db, open_, removed=(), seen=None):
-    items = list(open_.items())
+    items = [(k, ch) for k, ch in open_.items() if _loaded.get(k) != _fp(ch)]
     for s in range(0, len(items), 400):
         batch = db.batch()
         for k, ch in items[s:s + 400]:
@@ -430,6 +451,8 @@ def save(db, open_, removed=(), seen=None):
         db.collection("chains").document(k).delete()
     if seen is not None:
         db.collection("chain_seen").document("kr").set({"seen": seen})
+    _loaded.update({k: _fp(ch) for k, ch in items})
+    return len(items)
 
 
 def tally_line(rows, open_, today):

@@ -837,6 +837,8 @@ def write_chains(db, blog_db, run_id, events, emap, dmap, now, stats):
         blog_db.collection("chains").document(f"{run_id}-1").set({
             "run": str(run_id), "part": 1, "parts": 1, "createdAt": now, "version": 1, "count": len(out), "rows": out})
     today = now.astimezone(KST).strftime("%Y-%m-%d")
+    blog_db.collection("chains_open").document("kr").set({     # R108 열린 사슬 목록(회차마다 통째로 바꿔 씀, 일주일 30KB 안팎)
+        "run": str(run_id), "updatedAt": now, "date": today, "chains": chains_mod.open_view(open_, today)})
     stats["chains"] = {"rows": len(out), **dict(chains_mod.stats)}
     log("   " + chains_mod.tally_line(out, open_, today) + f" (단계 코드 {chains_mod.stats['code']} · AI {chains_mod.stats['ai']} · "
         f"다시 실림 {chains_mod.stats['repeat']}){tok_since(t0)}")
