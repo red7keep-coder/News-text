@@ -24,6 +24,8 @@ JOBS = [
     ("운영자 페이지", ["../News-text-doc/admin/render.py", "--mock"]),
     # 글 만드는 과정(사실관계는 파이썬 · 문장은 AI) — 표본은 News-text-doc/newfact-flow/mock, 파이썬 단계는 worker/factprep.py
     ("글 만드는 과정", ["../News-text-doc/newfact-flow/render.py", "--mock"]),
+    # 질문에 답하는 글 — 발행된 글 대 새 프롬프트 글. 표본은 News-text-doc/question-post/mock
+    ("질문에 답하는 글", ["../News-text-doc/question-post/render.py", "--mock"]),
 ]
 
 
