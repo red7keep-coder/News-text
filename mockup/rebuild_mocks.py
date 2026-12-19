@@ -26,6 +26,8 @@ JOBS = [
     ("글 만드는 과정", ["../News-text-doc/newfact-flow/render.py", "--mock"]),
     # 질문에 답하는 글 — 발행된 글 대 새 프롬프트 글. 표본은 News-text-doc/question-post/mock
     ("질문에 답하는 글", ["../News-text-doc/question-post/render.py", "--mock"]),
+    # 미국 글 — 지난 미국 회차 사건으로 운영 write.py 미국 모드(라이트)가 쓴 글. 표본은 News-text-doc/us-post/mock
+    ("미국 글", ["../News-text-doc/us-post/render.py", "--mock"]),
 ]
 
 
