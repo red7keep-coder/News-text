@@ -20,12 +20,12 @@ def event_key(ev):
     return sorted({s.get("url") for s in ev.get("sources", []) if s.get("url")})
 
 
-def recent_posts(db, blog_db, now, hours=POST_HOURS):
+def recent_posts(db, blog_db, now, hours=POST_HOURS, coll="posts"):
     """지난 hours 동안 블로그에 넘긴 글 [{event, eventTitle, key, slug}], 새 글 먼저.
     slug는 블로그 저장소 글에서 읽는다 (같은 문서 번호, 겹치면 -2가 붙으므로 수집기 칸이 아니라 실제 값)."""
     from google.cloud.firestore_v1.base_query import FieldFilter
     rows = [(d.id, d.to_dict()) for d in
-            db.collection("posts").where(filter=FieldFilter("createdAt", ">=", now - timedelta(hours=hours))).stream()]
+            db.collection(coll).where(filter=FieldFilter("createdAt", ">=", now - timedelta(hours=hours))).stream()]
     rows = [(i, x) for i, x in rows if x.get("status") == "초안"]
     rows.sort(key=lambda r: r[1].get("createdAt"), reverse=True)
     out = []

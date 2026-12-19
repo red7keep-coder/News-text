@@ -107,6 +107,9 @@ def looks_article(url, host):
         return False
     if re.search(r"\d{5,}", path) or len(path.strip("/").split("/")) >= 3:
         return True
+    # 섹션/긴-제목-주소 꼴 (12-19 미국 Fox Business: /markets/walmart-reveals-surprising-...): 마지막 조각이 다섯 낱말 넘게 이어진 것
+    if len(path.strip("/").split("/")) == 2 and path.rstrip("/").rsplit("/", 1)[-1].count("-") >= 4:
+        return True
     # 번호가 쿼리에 있는 CMS (예: articleView.html?idxno=…). 섹션 번호(cid · sid)는 기사로 보지 않는다
     # 번호 앞에 영문자 한 글자가 붙는 곳도 있다 (예: news_id=N1008854079, 11-19 SBS)
     return bool(re.search(r"(?:^|&)(?:idxno|aid|art_?id|article_?id|news_?id|no|id)=[A-Z]?\d{5,}", p.query, re.I))

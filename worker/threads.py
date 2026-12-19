@@ -106,9 +106,12 @@ def _closeness(a, b):
     return 2 * len(a["subj"] & b["subj"]) + len(a["codes"] & b["codes"]) + len(a["nums"] & b["nums"])
 
 
+MARKET = "kr"              # 미국 회차는 collect 가 "us" 로 (코드 없는 thread 의 가운데 칸)
+
+
 def new_id(ev, day):
-    """처음 나온 날 + 종목 코드(없으면 kr) + 짧은 해시. 영문 · 숫자 · 하이픈만 (41절 R65)."""
-    code = next((st["code"] for f in ev.get("facts") or [] for st in f.get("stocks") or [] if st.get("code")), "kr")
+    """처음 나온 날 + 종목 코드(없으면 kr · 미국 회차는 us) + 짧은 해시. 영문 · 숫자 · 하이픈만 (41절 R65)."""
+    code = next((st["code"] for f in ev.get("facts") or [] for st in f.get("stocks") or [] if st.get("code")), MARKET)
     h = hashlib.sha1(f"{day}|{ev.get('event') or ev.get('title') or ''}".encode("utf-8")).hexdigest()[:6]
     return f"{day}-{code}-{h}"
 
