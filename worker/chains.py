@@ -103,7 +103,7 @@ def _cited(row):
     return got or fs, [n for n in f if 0 < n <= len(fs)] or list(range(1, len(fs) + 1))
 
 
-FUTURE_RX = re.compile(r"(할|될|칠|낼|갈)\s?(예정|계획|방침|전망)|예정이다|예정이며|목표로|목표다|목표이다")
+FUTURE_RX = re.compile(r"예정|계획|목표|방침|전망|앞두")      # 앞날 문장 ('종결할 예정' · '종결 예정일은', 12-19)
 NEG_RX = re.compile(r"(철회|무산|포기|백지화|취소|해지|해제|파기|폐쇄|중단|결렬|불허)\s?(을|를|는|은)?\s?(하지|되지|할\s?계획이?|할\s?생각이?|없이|은\s?없|는\s?없)\s?(않\S*|없\S*)?")
 
 
@@ -335,6 +335,14 @@ def _to_mou_end(row, chain, open_, events_facts):
                and _same_work(key, row.get("event", ""), ch) for ch in open_.values())
 
 
+def _owner(row, chain, open_):
+    """이미 처리한 사건이 든 사슬: 같은 종목 · 사슬 번호에 thread 가 같거나 사건 이름이 거의 같은 것(가장 최근)."""
+    code, thread, cs = code_of(row), row.get("thread") or "", set(chain.split("|"))
+    hits = [ch for ch in open_.values() if set(ch["chain"].split("|")) & cs and ch.get("code", "") == code
+            and (thread and thread in ch.get("threads", []) or any(_ev_sim(row.get("event", ""), e) >= 0.6 for e in ch.get("events") or []))]
+    return max(hits, key=lambda c: c.get("last_seen", "")) if hits else None
+
+
 def _rid(sig):
     """79절 R115: 사슬 줄 번호 — 같은 사건 · 사슬 · 단계면 언제 다시 계산해도 같다."""
     return hashlib.sha1(sig.encode()).hexdigest()[:12]
@@ -403,6 +411,9 @@ def link(rows, events_facts, open_, now_iso, seen=None, pending=None):
         late = pending.get(pkey) if pending.get(pkey, {}).get("kind") == "ai" else None
         if sig in seen or esig in seen:
             stats["repeat"] += 1
+            ch = _owner(row, chain, open_) if stage else None
+            if ch:                                        # 12-19 확인: 다시 온 사건에도 사슬 표시 — 글은 최근 회차 사건 목록으로 쓴다
+                _mark(row, ch, True, stage)
             continue
         if by == "ai 실패" and late:                      # 이미 못 이음으로 보낸 사건 — 다음 회차에 다시 묻는다
             stats["repeat"] += 1
