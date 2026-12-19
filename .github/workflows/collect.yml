@@ -52,7 +52,7 @@ jobs:
           BLOG_PROJECT: ${{ vars.BLOG_PROJECT }}
           BLOG_DATABASE: ${{ vars.BLOG_DATABASE }}
 
-      # 2단계 글쓰기 (worker/write.py): 방금 만든 사건 목록에서 07:00 두 편 · 16:30 세 편. 초안은 Firestore posts에만
+      # 2단계 글쓰기 (worker/write.py): 방금 만든 사건 목록에서 회차마다 통과한 글 5편(하루 10편, 12-19). 초안은 Firestore posts에만
       - name: 글쓰기
         working-directory: worker
         run: python write.py

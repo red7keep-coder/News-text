@@ -43,7 +43,7 @@ WRITE_MODELS = [m.strip() for m in (os.environ.get("GEMINI_WRITE_MODELS") or "ge
                 if m.strip()]
 CHECK_MODELS = [m.strip() for m in (os.environ.get("GEMINI_CHECK_MODELS") or "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")
                 if m.strip()]
-WRITE_GAP = 13             # 분당 5회 한도
+WRITE_GAP = 5              # 라이트 분당 15회 한도 (12-19: 고급 모델 분당 5회 때의 13초에서 줄임)
 WRITE_TRIES = 3            # 쓰기 + 고쳐 쓰기 2번
 DEDUP_HOURS = 48
 BUSY_WAIT = 300            # Gemini 혼잡(503)이면 5분 쉬고
@@ -1082,7 +1082,8 @@ def main():
                if os.environ.get("BLOG_PROJECT") else None)
     now = datetime.now(timezone.utc)
     run_id = os.environ.get("GITHUB_RUN_ID") or now.strftime("local-%Y%m%d%H%M%S")
-    n = int(os.environ.get("WRITE_MAX") or (2 if now.astimezone(KST).hour < 12 else 3))   # 07:00 두 편 · 16:30 세 편
+    n = int(os.environ.get("WRITE_MAX") or 5)            # 12-19 사용자: 하루 10편 = 회차마다 통과한 글 5편 (전에는 07:00 두 편 · 17:30 세 편)
+    n_try = n * 2                                          # 검사에서 떨어지면 다음 사건으로 채운다 — 후보는 두 배까지
     if not llm.key():
         log("GEMINI_API_KEY가 없어 글을 쓰지 않습니다")
         return
@@ -1101,10 +1102,10 @@ def main():
             thread_posts.setdefault(p["thread"], []).extend(p.get("material") or [])
     tally = Counter()
     events = es.get("events", [])
-    chosen = pick(events, recent, n, thread_posts, bool(es.get("threadFailed")), tally)
+    chosen = pick(events, recent, n_try, thread_posts, bool(es.get("threadFailed")), tally)
     log(f"⑤ 고르기: 사건 {len(events)}개 중 독립 출처 두 곳 이상 {sum(1 for e in events if not e.get('single'))}개 · "
         f"1급 한 곳 {sum(1 for e in events if e.get('single') and any(f.get('eligible') for f in e.get('facts', [])))}개, "
-        f"이미 쓴 사건 빼고 {len(chosen)}편 쓰기 (목표 {n}편)")
+        f"이미 쓴 사건 빼고 후보 {len(chosen)}개 (통과 목표 {n}편, 떨어지면 다음 후보)")
     ts = es.get("threadStats") or {}
     log(f"   70절 R101: 1급 한 곳 사건 글 {tally['one']}편 · 같은 회차 합친 사건 {ts.get('merged', 0)}개 · "
         f"지난 글과 같은 thread 로 쓰는 글 {tally['continued']}편 · 새 사실 없어 안 쓴 사건 {tally['noNew']}개 · "
@@ -1113,6 +1114,8 @@ def main():
     today = now.astimezone(KST)
     stats = {"ok": 0, "failed": 0, "skipped": 0, "blog": 0}
     for i, ev in enumerate(chosen):
+        if stats["ok"] >= n:
+            break
         try:
             post, issues, tries, used, fact = write_one(ev, today)
         except llm.LLMError as e:
