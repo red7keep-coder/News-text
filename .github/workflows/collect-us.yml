@@ -1,7 +1,7 @@
 name: collect-us
 
 # 미국 모드 수집 (58 · 59절): worker/collect.py 를 MARKET=us 로. market "us" 곳만 돌고, 사실 · 사건만 만든다.
-# headlines · 시장 전망은 하지 않는다. 글쓰기(write.py, MARKET=us)는 12-19 부터 — 사건 목록 eventsets_us, 수집기 글은 posts_us. 사실 · 사건은 articles_us · eventsets_us 에, 블로그 facts 문서에는 market "us".
+# headlines · 시장 전망은 하지 않는다. 끝나면 write.yml(market us)을 띄운다 — 사건 목록 eventsets_us, 수집기 글은 posts_us. 사실 · 사건은 articles_us · eventsets_us 에, 블로그 facts 문서에는 market "us".
 # 시작: 손으로(첫 회차) — 06:00 KST 화 ~ 토 예약은 Cloudflare trigger 배포 뒤(사용자 확인).
 on:
   workflow_dispatch:
@@ -18,11 +18,12 @@ concurrency:
 permissions:
   contents: read
   id-token: write
+  actions: write     # 수집 뒤 write.yml 띄우기
 
 jobs:
   collect-us:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -52,18 +53,10 @@ jobs:
           BLOG_PROJECT: ${{ vars.BLOG_PROJECT }}
           BLOG_DATABASE: ${{ vars.BLOG_DATABASE }}
 
-      # 미국 글쓰기 (12-19): 방금 만든 미국 사건 목록에서 고르기 기준(두 곳 이상 · 1급 한 곳)을 넘는 새 사건을 쓴다.
-      # 블로그 저장소 posts 에는 BLOG_US_POSTS 가 1 일 때만(블로그가 market "us" 글을 나눠 받을 준비가 된 뒤) 쓴다.
-      - name: 글쓰기(미국)
-        working-directory: worker
-        run: python write.py
+
+      # 글쓰기는 따로 (12-20 사용자): 수집이 끝나면 write.yml 을 띄운다. 글쓰기는 언론사에 접속하지 않아 수집 줄(outlets)을 막지 않고,
+      # 못 쓴 글은 한가한 시각(09:30 · 21:00 KST, trigger)의 남은 글 회차가 쓴다.
+      - name: 글쓰기 띄우기
+        run: gh workflow run write.yml --repo "${{ github.repository }}" --ref main -f market=us
         env:
-          PYTHONUNBUFFERED: "1"
-          MARKET: us
-          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_WRITE_MODELS: ${{ vars.GEMINI_WRITE_MODELS }}
-          GEMINI_CHECK_MODELS: ${{ vars.GEMINI_CHECK_MODELS }}
-          BLOG_PROJECT: ${{ vars.BLOG_PROJECT }}
-          BLOG_DATABASE: ${{ vars.BLOG_DATABASE }}
-          BLOG_US_POSTS: ${{ vars.BLOG_US_POSTS }}
+          GH_TOKEN: ${{ github.token }}

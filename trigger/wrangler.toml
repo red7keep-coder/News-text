@@ -15,6 +15,8 @@ crons = [
   "50 2 * * MON-FRI",   # 11:50 KST 평일 — 가벼운
   "45 6 * * MON-FRI",   # 15:45 KST 평일 — 가벼운
   "30 8 * * *",         # 17:30 KST 매일 — 정기
+  "30 0 * * *",         # 09:30 KST 매일 — 남은 글 (한국 · 미국)
+  "0 12 * * *",         # 21:00 KST 매일 — 남은 글 (한국 · 미국)
 ]
 
 # 비밀값은 여기 쓰지 않는다: npx wrangler secret put GITHUB_TOKEN · npx wrangler secret put GITHUB_REPO ("소유자/저장소")

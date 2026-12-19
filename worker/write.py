@@ -50,7 +50,7 @@ WRITE_MODELS = [m.strip() for m in (os.environ.get("GEMINI_WRITE_MODELS") or "ge
                 if m.strip()]
 CHECK_MODELS = [m.strip() for m in (os.environ.get("GEMINI_CHECK_MODELS") or "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")
                 if m.strip()]
-WRITE_MINUTES = int(os.environ.get("WRITE_MINUTES") or 40)   # 편수 상한 대신 시간으로만 멈춘다 (12-19)
+WRITE_MINUTES = int(os.environ.get("WRITE_MINUTES") or 40)   # 편수 상한 대신 시간으로만 멈춘다 (12-19). write.yml 은 95분(12-20, 남은 글은 다음 회차가 씀)
 WRITE_GAP = 5              # 라이트 분당 15회 한도 (12-19: 고급 모델 분당 5회 때의 13초에서 줄임)
 WRITE_TRIES = 3            # 쓰기 + 고쳐 쓰기 2번
 DEDUP_HOURS = 48
@@ -1143,7 +1143,7 @@ def thread_fits(th, ev):
     return code in {s.get("code") for f in ev.get("facts", []) for s in f.get("stocks") or []}
 
 
-def pick(events, recent, n, thread_posts=None, failed=False, tally=None):
+def pick(events, recent, n, thread_posts=None, failed=False, tally=None, failed_posts=None):
     """⑤ 고르기 (70절 R99 · R100): 2곳 이상 사건 먼저, 그다음 1급 한 곳 사건(eligible 사실이 있는 것). 곳 수 많은 순.
     recent: [(참고 기사 주소 집합, thread)] 지난 DEDUP_HOURS 글 — 주소 절반 겹침 거르기는 thread 없는 글(첫 적용 전)과만,
     이번 사건에 thread 가 없으면 모든 글과. thread_posts: {thread: 지난 7일 글 재료} — 같은 thread 면 새 사실이 있을 때만 쓴다.
@@ -1171,6 +1171,9 @@ def pick(events, recent, n, thread_posts=None, failed=False, tally=None):
             p = dict(p, thread="", firstSeen="")
             th = ""
             tally["threadDropped"] += 1
+        if th and th not in thread_posts and th in (failed_posts or {}) and not new_facts(p, failed_posts[th]):
+            tally["failedBefore"] += 1                  # 12-20: 지난 회차에 검사 실패한 같은 재료 — 남은 글 회차가 되풀이하지 않게
+            continue
         if th and th in thread_posts:
             if not new_facts(p, thread_posts[th]):
                 tally["noNew"] += 1                     # 71절 R100 ② (나): 새 사실 없음 = 겹치는 글
@@ -1242,16 +1245,18 @@ def main():
         return
     es = sets[0].to_dict()
     since = now - timedelta(hours=DEDUP_HOURS)
-    recent, thread_posts = [], {}
+    recent, thread_posts, failed_posts = [], {}, {}
     for d in db.collection(coll("posts")).where(filter=FieldFilter("createdAt", ">=", now - timedelta(days=threads.DAYS))).stream():
         p = d.to_dict()
         if p.get("createdAt") and p["createdAt"] >= since:
             recent.append((set(p.get("eventKey", [])), p.get("thread") or ""))
         if p.get("thread") and p.get("status") == "초안":
             thread_posts.setdefault(p["thread"], []).extend(p.get("material") or [])
+        elif p.get("thread") and p.get("createdAt") and p["createdAt"] >= since:    # 12-20: 검사 실패한 thread 도 새 사실이 없으면
+            failed_posts.setdefault(p["thread"], []).extend(p.get("material") or [])   # 남은 글 회차가 다시 쓰지 않는다
     tally = Counter()
     events = es.get("events", [])
-    chosen = pick(events, recent, n_try, thread_posts, bool(es.get("threadFailed")), tally)
+    chosen = pick(events, recent, n_try, thread_posts, bool(es.get("threadFailed")), tally, failed_posts)
     log(f"⑤ 고르기: 사건 {len(events)}개 중 독립 출처 두 곳 이상 {sum(1 for e in events if not e.get('single'))}개 · "
         f"1급 한 곳 {sum(1 for e in events if e.get('single') and any(f.get('eligible') for f in e.get('facts', [])))}개, "
         f"이미 쓴 사건 빼고 {len(chosen)}편 쓰기 (편수 상한 없음, 글쓰기 {WRITE_MINUTES}분이 지나면 새 글은 시작하지 않음)")

@@ -19,6 +19,7 @@ concurrency:
 permissions:
   contents: read
   id-token: write
+  actions: write     # 수집 뒤 write.yml 띄우기
 
 jobs:
   collect:
@@ -52,15 +53,10 @@ jobs:
           BLOG_PROJECT: ${{ vars.BLOG_PROJECT }}
           BLOG_DATABASE: ${{ vars.BLOG_DATABASE }}
 
-      # 2단계 글쓰기 (worker/write.py): 방금 만든 사건 목록에서 고르기 기준을 넘는 새 사건은 다 씀(편수 상한 없음, 글쓰기 40분이 지나면 멈춤, 12-19). 초안은 Firestore posts에만
-      - name: 글쓰기
-        working-directory: worker
-        run: python write.py
+
+      # 글쓰기는 따로 (12-20 사용자): 수집이 끝나면 write.yml 을 띄운다. 글쓰기는 언론사에 접속하지 않아 수집 줄(outlets)을 막지 않고,
+      # 못 쓴 글은 한가한 시각(09:30 · 21:00 KST, trigger)의 남은 글 회차가 쓴다.
+      - name: 글쓰기 띄우기
+        run: gh workflow run write.yml --repo "${{ github.repository }}" --ref main -f market=kr
         env:
-          PYTHONUNBUFFERED: "1"
-          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_WRITE_MODELS: ${{ vars.GEMINI_WRITE_MODELS }}
-          GEMINI_CHECK_MODELS: ${{ vars.GEMINI_CHECK_MODELS }}
-          BLOG_PROJECT: ${{ vars.BLOG_PROJECT }}
-          BLOG_DATABASE: ${{ vars.BLOG_DATABASE }}
+          GH_TOKEN: ${{ github.token }}

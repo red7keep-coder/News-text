@@ -1,17 +1,23 @@
 name: write
 
-# 2단계 글쓰기만 따로 (worker/write.py). 가장 최근 사건 목록으로 초안을 쓴다. 언론사에는 접속하지 않는다.
+# 2단계 글쓰기 (worker/write.py). 가장 최근 사건 목록으로 초안을 쓴다. 언론사에는 접속하지 않는다.
+# 12-20: 수집(collect · collect-us)이 끝나면 이 workflow 를 띄우고, 한가한 시각(09:30 · 21:00 KST)에는 trigger 가 남은 글 회차로 건다.
+# 이미 쓴 사건(같은 기사 · 같은 thread)은 건너뛰므로 몇 번 돌려도 남은 사건만 쓴다.
 # 결과는 Firestore posts에만 남고, 로그에는 건수 · 상태만 찍힌다.
 on:
   workflow_dispatch:
     inputs:
+      market:
+        description: "kr · us"
+        type: string
+        default: "kr"
       write_max:
         description: "쓸 글 수 (비우면 상한 없음 — 고르기 기준을 넘는 새 사건은 다 씀)"
         type: string
         default: ""
 
 concurrency:
-  group: write
+  group: write-${{ inputs.market || 'kr' }}   # 시장마다 한 줄 (같은 줄에 기다리는 실행은 하나뿐이라 한 줄이면 남은 글 회차가 취소될 수 있음)
   cancel-in-progress: false
 
 permissions:
@@ -21,7 +27,7 @@ permissions:
 jobs:
   write:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -43,6 +49,9 @@ jobs:
         run: python write.py
         env:
           PYTHONUNBUFFERED: "1"
+          MARKET: ${{ inputs.market || 'kr' }}
+          WRITE_MINUTES: "95"          # 작업 120분 안에 마지막 단계(블로그 사실 줄에 글 이어 붙이기)까지
+          BLOG_US_POSTS: ${{ vars.BLOG_US_POSTS }}
           GCP_PROJECT: ${{ vars.GCP_PROJECT }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_WRITE_MODELS: ${{ vars.GEMINI_WRITE_MODELS }}
