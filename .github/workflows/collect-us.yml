@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       max_fetch:
-        description: "본문을 받을 기사 수 (비우면 30)"
+        description: "본문을 받을 기사 수 (비우면 40)"
         type: string
         default: ""
 
@@ -48,7 +48,7 @@ jobs:
           GCP_PROJECT: ${{ vars.GCP_PROJECT }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
-          MAX_FETCH: ${{ inputs.max_fetch || '30' }}
+          MAX_FETCH: ${{ inputs.max_fetch || '40' }}
           BLOG_PROJECT: ${{ vars.BLOG_PROJECT }}
           BLOG_DATABASE: ${{ vars.BLOG_DATABASE }}
 
