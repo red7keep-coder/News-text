@@ -207,8 +207,8 @@ def pre_line(text, names):
 def check(ans, ids, texts):
     """AI 답 → ({글 번호: 답}, {글 번호: 까닭}). 걸린 글은 답에 넣지 않는다 (62절 검수)."""
     probs, out = {}, {}
-    rows = ans.get("r") if isinstance(ans, dict) else None
-    if not isinstance(rows, list):
+    rows = llm.json_rows(ans, "r")                  # {"r":[...]} · 맨 위 목록 꼴 둘 다 (3.1 lite 가 [...] 로 답함)
+    if rows is None:
         return {}, {i: "답 꼴이 {\"r\":[...]} 이 아니었다" for i in ids}
     seen = Counter(str(r.get("i")) for r in rows if isinstance(r, dict))
     for r in rows:
