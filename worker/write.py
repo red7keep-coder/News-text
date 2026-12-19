@@ -28,6 +28,7 @@ import re
 import time
 from datetime import date, datetime, timedelta, timezone
 from difflib import SequenceMatcher
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -39,6 +40,12 @@ import questions
 import threads
 
 KST = timezone(timedelta(hours=9))
+# 미국 글쓰기 (12-19): MARKET=us 면 미국 사건 목록(eventsets_us)으로 쓰고 수집기 글은 posts_us 에 둔다.
+# 블로그 저장소 posts 에는 BLOG_US_POSTS=1 일 때만 market "us" 를 붙여 쓴다(블로그가 미국 글을 나눠 받을 준비가 된 뒤).
+MARKET = (os.environ.get("MARKET") or "kr").strip().lower()
+US = MARKET == "us"
+BLOG_US_POSTS = os.environ.get("BLOG_US_POSTS") == "1"
+NY = ZoneInfo("America/New_York")   # 미국 글의 기준일 = 뉴욕 날짜 (06:00 KST 회차는 미국 전날 장 마감 뒤 — 한국 날짜면 재료에 없는 '19일'을 씀)
 WRITE_MODELS = [m.strip() for m in (os.environ.get("GEMINI_WRITE_MODELS") or "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")
                 if m.strip()]
 CHECK_MODELS = [m.strip() for m in (os.environ.get("GEMINI_CHECK_MODELS") or "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")
@@ -62,8 +69,9 @@ SLUG_WORDS = (3, 6)
 STOCKS_MAX = 3            # 블로그 비교 칸에 넘길 종목 수 (11-22 블로그 Q1)
 # 60절 R82: stocks 이름은 블로그가 공개하는 종목 목록(rows[].t 코드 · n 이름)의 이름으로 맞춘다. 목록에 없는 코드는 기사 표기 그대로.
 # 예비 주소가 있으면 STOCK_LIST_URLS(쉼표로)로 넘긴다. 공개 로그에는 주소를 찍지 않는다.
-STOCK_LIST_URLS = [u.strip() for u in (os.environ.get("STOCK_LIST_URLS") or "https://alpha-scope.pages.dev/kr/_lists.json").split(",")
-                   if u.strip()]
+STOCK_LIST_URLS = [u.strip() for u in (os.environ.get("STOCK_LIST_URLS")
+                                       or f"https://alpha-scope.pages.dev/{'us' if US else 'kr'}/_lists.json").split(",") if u.strip()]
+STOCK_CODE = re.compile(r"[A-Z]{1,5}(?:\.[A-Z])?" if US else r"\d{6}")    # 미국 목록은 티커 · 한글 이름 (블로그 us/_lists.json)
 _stock_names = None
 BLOG_VERSION = 2          # 2: summary · banner · ==이유== 강조 (블로그 12절 Q18)
 
@@ -191,7 +199,9 @@ ADVICE = re.compile(r"(?<!순)(매수|매도)(?!세|우위|의견|\s?의견|액|
 OPINION = re.compile(r"호재|악재|기대감|우려|전망된다|전망입니다|보입니다|것으로 보|좋은|나쁜|긍정적|부정적")
 BANNED = [(re.compile(r"\d{4}\.\d{1,2}\.\d{1,2}"), "날짜를 '2026.11.19'처럼 썼습니다. '19일' · '11월 19일'처럼 쓰세요"),
           (re.compile(r"—"), "줄표(—)를 썼습니다"), (re.compile(r"섹터"), "'섹터'라는 말을 썼습니다"),
-          (re.compile(r"닿"), "'닿다'를 썼습니다"), (re.compile(r"이 (사건|소식|발표|기업)"), "'이 사건' 같은 지시어를 썼습니다")]
+          (re.compile(r"닿"), "'닿다'를 썼습니다"),
+          (re.compile(r"니다고"), "'모았습니다고 밝혔습니다'처럼 썼습니다. 인용 안은 '모았다고 밝혔습니다'처럼 쓰세요"),   # 12-19 미국 시험
+          (re.compile(r"이 (사건|소식|발표|기업)"), "'이 사건' 같은 지시어를 썼습니다")]
 NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")
 DATE = re.compile(r"\d{4}\.\d{1,2}\.\d{1,2}")
 # 이름 속 숫자는 수치가 아니다 (11-22: '다우존스30산업평균지수' · 'S&P 500지수'의 30 · 500을 재료에 없는 숫자로 걸어 시황 글이 늘 실패)
@@ -201,7 +211,7 @@ NAME_NUM = re.compile(
     r"|[A-Za-z][A-Za-z&]*-?\d+[A-Za-z]*")     # G20 · H200 · GPT-5 · S25: 로마자에 붙은 모델 · 제품 이름
 TIME_UNIT = re.compile(r"^\s*(년|월|일|분기|시|분|차|번째|개월|주|회|호)")
 # 수를 세는 말 (2026-12-05 숫자 표기: '세 번' → '3번'). 재료에 같은 숫자가 있으면 재료에 있는 횟수 · 개수로 본다
-COUNT_UNIT = re.compile(r"^\s*(번|곳|개|가지|명|건|차례|배|종목|편|단계|거래일)")
+COUNT_UNIT = re.compile(r"^\s*(번|곳|개|가지|명|건|차례|배|종목|편|단계|거래일|위)")   # 위: 순위 (12-19 미국 '세계 3위 부자')
 SHELL = re.compile(r"(공개|발표|공시|집계|제시|보고|소개)\s*(되었|됐|된다|되어)")
 DATE_WORD = re.compile(r"\d+\s*(년|월|일|분기)")
 JOSA = re.compile(r"(으로|에서|까지|부터|보다|이라고|라고|에게|하며|하고|했습니다|됐습니다|입니다|습니다|은|는|이|가|을|를|의|에|로|와|과|도|만)$")
@@ -213,6 +223,102 @@ PRICE_CATS = {"MARKET_STRUCTURE", "OIL_ENERGY", "RATES_FED", "FX_GLOBAL", "CRYPT
 
 def log(msg):
     print(msg, flush=True)
+
+
+def coll(name):
+    return f"{name}_us" if US else name
+
+
+# ---------- 미국 글 (12-19) ----------
+SCALE = [("trillion", 10 ** 12), ("billion", 10 ** 9), ("million", 10 ** 6), ("thousand", 10 ** 3)]
+CURRENCY = [(re.compile(r"\b(usd|us\$|dollars?)\b|\$|달러", re.I), "달러"), (re.compile(r"\bcents?\b|센트", re.I), "센트"),
+            (re.compile(r"\b(eur|euros?)\b|유로", re.I), "유로"), (re.compile(r"\b(jpy|yen)\b|엔", re.I), "엔"),
+            (re.compile(r"\b(krw|won)\b", re.I), "원")]
+
+
+def ko_amount(value, unit):
+    """미국 기사 숫자 (값, 단위) → 한국어 글 꼴 (값, 단위). '63.6', 'billion USD' → '636억', ' 달러'.
+    사실 뽑기는 기사 글자 그대로(59절)라 billion · million 이 남는다. 글 · 사실 문장은 억 · 만으로 쓰므로 견줄 값도 같은 꼴로 바꾼다.
+    바꿀 수 없으면(만 단위 아래 자투리 · 모르는 꼴) 그대로 둔다."""
+    from decimal import Decimal, InvalidOperation
+    u = (unit or "").strip()
+    scale = next((m for w, m in SCALE if re.search(rf"\b{w}s?\b", u, re.I)), None)
+    cur = next((ko for rx, ko in CURRENCY if rx.search(u)), "")
+    if scale is None and not cur:
+        return value, unit
+    rest = u
+    for w, _ in SCALE:
+        rest = re.sub(rf"\b{w}s?\b", "", rest, flags=re.I)
+    for rx, _ in CURRENCY:
+        rest = rx.sub("", rest)
+    rest = rest.strip(" ()")
+    tail = " ".join(x for x in (cur, rest) if x)
+    try:
+        v = Decimal(str(value).replace(",", ""))
+    except InvalidOperation:
+        return value, unit
+    if scale is None:                                   # $1.23 · 25센트
+        return (f"{v:,}" if v == v.to_integral_value() and abs(v) >= 1000 else str(value)), tail
+    amt = v * scale
+    if amt != amt.to_integral_value() or amt % 10 ** 4:
+        return value, unit
+    amt = int(amt)
+    parts = []
+    for name, m in (("조", 10 ** 12), ("억", 10 ** 8), ("만", 10 ** 4)):
+        q, amt = divmod(amt, m)
+        if q:
+            parts.append(f"{q:,}{name}")
+    return " ".join(parts) or "0", (" " + tail if tail else "")
+
+
+def us_names(ev):
+    """사건 사실에 나온 미국 종목 [(기사 표기, 티커, 블로그 목록 한글 이름 또는 '')], 많이 나온 순."""
+    listed = stock_names()
+    cnt, info = Counter(), {}
+    for f in ev.get("facts", []):
+        for st in f.get("stocks") or []:
+            code = str(st.get("code") or "").strip().upper()
+            if STOCK_CODE.fullmatch(code):
+                cnt[code] += 1
+                info.setdefault(code, ((st.get("name") or "").strip(), code, listed.get(code, "")))
+    return [info[c] for c, _ in cnt.most_common()]
+
+
+def us_company(ev):
+    """미국 사건의 대표 회사 한글 이름: 사실 절반 넘게에 든 티커(목록 이름이 있는 것)."""
+    facts = ev.get("facts", [])
+    cnt = Counter(c for f in facts for c in {str(st.get("code") or "").upper() for st in f.get("stocks") or []} if c)
+    for raw, code, ko in us_names(ev):
+        if ko and cnt[code] * 2 > len(facts):
+            return ko
+    return ""
+
+
+def us_block(ev):
+    rows = []
+    for raw, code, ko in us_names(ev)[:6]:
+        rows.append(f"  - {raw or code} → 글에는 '{ko or '재료의 한글 이름'}', 처음 한 번만 '{ko or '한글 이름'}({code})'")
+    return ("[미국 소식] 재료는 미국 언론 기사에서 뽑은 사실입니다.\n"
+            "- 회사: 한글 이름을 쓰고, 글에서 처음 나올 때만 괄호에 티커를 붙입니다. 제목 · 요약에는 티커를 붙이지 않습니다.\n"
+            + ("\n".join(rows) + "\n" if rows else "")
+            + "- 돈: 달러 금액은 '636억 달러' · '1조 2,000억 달러'처럼 조 · 억 · 만으로 씁니다. 원화로 바꾸지 않습니다.\n"
+            "- 날짜: 재료의 때는 미국 현지 날짜입니다. 본문에서 처음 쓰는 날짜 뒤에만 '(현지 시간)'을 붙입니다.\n"
+            "- 미국 증시는 '뉴욕증시', 지수는 'S&P 500지수' · '나스닥종합지수' · '다우지수'로 씁니다.\n")
+
+
+def add_tickers(text, ev):
+    """본문에 목록 한글 이름이 나오는데 티커가 한 번도 없으면 처음 나온 곳 뒤에 '(MU)'를 붙인다(고쳐 쓰지 않음). [붙인 것]."""
+    done = []
+    for raw, code, ko in us_names(ev):
+        if not ko or f"({code})" in text:
+            continue
+        i = text.find(ko)
+        if i < 0:
+            continue
+        j = i + len(ko)
+        text = text[:j] + f"({code})" + text[j:]
+        done.append(f"{ko}({code})")
+    return text, done
 
 
 def clean_title(t):
@@ -466,8 +572,11 @@ def materials(ev, today=None):
                                                                               ("자리", "venue")) if (q.get(f) or "").strip())
             extra.append(f"발언 : {who} \"{q['text']}\"")
         facts.append(f"- {w}" + (f" ({' · '.join(extra)})" if extra else ""))
-    agreed = [n for n in ev.get("numbers", []) if n.get("agreed")]
-    single = [n for n in ev.get("numbers", []) if not n.get("agreed")]
+    nums = ev.get("numbers", [])
+    if US:                                               # 63.6 billion USD → 636억 달러 (글 · 사실 문장과 같은 꼴로)
+        nums = [dict(n, **dict(zip(("value", "unit"), ko_amount(n.get("value", ""), n.get("unit", ""))))) for n in nums]
+    agreed = [n for n in nums if n.get("agreed")]
+    single = [n for n in nums if not n.get("agreed")]
     line = lambda n: f"- {n['name']} : {n['value']}{n['unit']}" + (" (1급 한 곳)" if n.get("oneGrade") else
                                                                      f" ({n.get('sources', len(n.get('outlets', [])))}곳)" if n.get("agreed") else "")
     ok_set = set().union(*[_digits(n["value"]) for n in agreed]) if agreed else set()
@@ -500,11 +609,12 @@ def is_hold(ev):
 
 
 def people(ev):
-    return names.people(ev.get("facts", []))
+    ps = names.people(ev.get("facts", []))
+    return [dict(p, foreign=True) for p in ps] if US else ps   # 58절 R80: 미국 글은 한국인 숨김 규칙을 쓰지 않는다
 
 
 def hidden_names(ev):
-    return names.hidden_names(ev.get("facts", []))
+    return {} if US else names.hidden_names(ev.get("facts", []))
 
 
 def name_issues(text, where, hidden):
@@ -573,6 +683,15 @@ def name_company(text, company):
 def people_lines(ev, company=""):
     """글쓰기에 넘길 사람 줄: 사람마다 글에 쓸 꼴."""
     rows = []
+    if US:                                                  # 미국 글: 사람 칸이 영어(이름 · 소속 · 직함)라 한글로 옮겨 쓰게 한다
+        for p in people(ev):
+            if names.is_famous(p["name"]):
+                rows.append(f"- {p['name']} (누구나 아는 인물) → 한글 이름 + 직함, 나라 · 회사 이름은 붙이지 않음")
+            else:
+                info = " · ".join(x for x in (p["org"], p["title"]) if x)
+                rows.append(f"- {p['name']}" + (f" ({info})" if info else "")
+                            + " → 이름은 한글로 옮겨 '회사 한글 이름 + 한글 이름 + 한국어 직함'으로 (예: '엔비디아 콜레트 크레스 최고재무책임자는'), 영어로 쓰지 않음")
+        return "\n".join(rows) or "- 없음"
     for p in people(ev):
         role = names.role(p)
         if names.is_famous(p["name"]):                      # 36절 R53
@@ -593,8 +712,28 @@ def people_lines(ev, company=""):
     return "\n".join(rows) or "- 없음"
 
 
+US_OK_EN = re.compile(r"^(S&P|AI|CEO|CFO|COO|CTO|ETF|EPS|GDP|CPI|PPI|PCE|FOMC|IPO|M&A|EU|US|UK|OpenAI|ChatGPT|iPhone|GPU|CPU|HBM)$")
+EN_RUN = re.compile(r"[A-Za-z][A-Za-z.&'-]+(?:\s+[A-Za-z][A-Za-z.&'-]+)+")
+
+
+def us_en_issues(text, where, ev):
+    """미국 글: 영어 이름 · 직함을 옮기지 않고 그대로 쓴 것 (12-19 시험: 'Colette Kress Interim Chief Executive Officer')."""
+    for p in people(ev):
+        n = p["name"].strip()
+        if re.search(r"[A-Za-z]{2,}", n) and n in text:
+            return [f"{where}에 사람 이름 '{n}'을 영어로 썼습니다. 한글로 옮겨 쓰세요"]
+    for m in EN_RUN.finditer(text):
+        words = m.group().split()
+        if not all(US_OK_EN.match(w) or STOCK_CODE.fullmatch(w) for w in words):
+            return [f"{where}에 영어 낱말 '{m.group()[:40]}'을 그대로 썼습니다. 한국어로 옮기거나 빼세요"]
+    return []
+
+
 def foreign_issues(text, where, ev):
-    """외국 사람을 처음 쓴 문장에 소속 · 직함이 없는 글 (11-25: '회사 + 이름 + 직함'). 소속 · 직함을 모르면 보지 않는다."""
+    """외국 사람을 처음 쓴 문장에 소속 · 직함이 없는 글 (11-25: '회사 + 이름 + 직함'). 소속 · 직함을 모르면 보지 않는다.
+    미국 글은 사람 칸이 영어라 한글로 옮긴 글과 맞대지 못한다 — 대신 영어를 그대로 쓴 것을 본다(us_en_issues)."""
+    if US:
+        return us_en_issues(text, where, ev)
     sents = re.split(r"(?<=[.?!])\s+", text)
     for p in people(ev):
         if not p["foreign"] or names.is_famous(p["name"]):   # 누구나 아는 인물은 소속을 붙이지 않음 (36절 R53, 12-06 이름 + 직함)
@@ -684,7 +823,7 @@ def check(post, ev, ok_set, bad_set, fact_text, today=None):
     for text, where in ((title, "제목"), (body, "본문")):
         issues += (num_issues(text, where, ok_set, bad_set, fact_text) + name_issues(text, where, names)
                    + company_issues(text, where))
-    issues += foreign_issues(body, "본문", ev)
+    issues += foreign_issues(body, "본문", ev) + (us_en_issues(title, "제목", ev) if US else [])
     sentences = [x.strip() for x in re.split(r"(?<=[.?!])\s+", body) if x.strip()]
     bad_end = [x for x in sentences if not x.endswith("니다.")]
     if bad_end:
@@ -797,7 +936,7 @@ def slugify(raw):
 
 
 def stock_names():
-    """{6자리 코드: 상장 이름}. 회차에 한 번만 받는다. 모두 못 받으면 {} (그러면 기사 표기를 그대로 쓴다)."""
+    """{6자리 코드(미국은 티커): 상장 이름}. 회차에 한 번만 받는다. 모두 못 받으면 {} (그러면 기사 표기를 그대로 쓴다)."""
     global _stock_names
     if _stock_names is not None:
         return _stock_names
@@ -807,7 +946,7 @@ def stock_names():
             r = requests.get(url, timeout=20, headers={"User-Agent": "NewsTextCollector/0.1"})
             r.raise_for_status()
             got = {str(x.get("t") or "").strip(): str(x.get("n") or "").strip() for x in r.json().get("rows") or []}
-            got = {t: n for t, n in got.items() if re.fullmatch(r"\d{6}", t) and n}
+            got = {t: n for t, n in got.items() if STOCK_CODE.fullmatch(t) and n}
         except (requests.RequestException, ValueError, AttributeError) as e:
             print(f"종목 목록 {i}번 주소 실패({type(e).__name__})")
             continue
@@ -849,9 +988,9 @@ def write_one(ev, today):
         ev = dict(ev, title=ev["write_title"])
     facts, agreed, single, ok_set, bad_set, fact_text = materials(ev, today)
     date = f"{today.year}년 {today.month}월 {today.day}일"
-    company = main_company(ev)
+    company = us_company(ev) if US else main_company(ev)
     company_line = (f"사건의 회사: {company} (재료에 '회사는'이라고만 적힌 곳도 이 회사입니다. 글에는 이 이름을 씁니다)\n"
-                    if company else "")
+                    if company else "") + (us_block(ev) if US else "")
     hold, hold_day = is_hold(ev)
     steps = ("위 재료에서 '(앞선 단계 · 지난 보도)' 줄은 이 일의 지난 단계입니다. 날짜 순서로 한두 문장에 묶어 쓰고, 그 줄의 숫자는 쓰지 않습니다.\n"
              if prev_steps(ev) else "")
@@ -909,6 +1048,9 @@ def write_one(ev, today):
         for k in ("title", "summary", "body"):
             post[k], done = number_style.fix(post.get(k) or "")
             fact["numberStyle"] += done
+        if US:                                                # 미국 글: 본문에 티커가 없으면 처음 나온 회사 이름 뒤에 붙인다
+            post["body"], done = add_tickers(post["body"], ev)
+            fact["named"] += [f"티커 {d}" for d in done]
     return post, issues, tries, used, fact
 
 
@@ -996,7 +1138,7 @@ def thread_fits(th, ev):
     12-19: 마이크론 사건에 대우건설 사실이 섞여, 주체 거르기 뒤 대우건설 글이 삼성전자 · 마이크론 thread 로 나가 앞 글 주소를 덮었다."""
     parts = (th or "").split("-")
     code = parts[3] if len(parts) >= 5 else ""
-    if not re.fullmatch(r"\d{6}", code):
+    if not STOCK_CODE.fullmatch(code):
         return True
     return code in {s.get("code") for f in ev.get("facts", []) for s in f.get("stocks") or []}
 
@@ -1056,6 +1198,7 @@ def to_blog(blog_db, doc_id, post, ev, today, now):
         "stocks": top_stocks(ev), "sector": top_sector(ev), "slug": slug, "version": BLOG_VERSION,
         "event": links.event_name(ev),                  # 28절 R36: facts · headlines의 event와 같은 이름
         **({"thread": ev["thread"]} if ev.get("thread") else {}),   # 69절 R97 · 71절: 같은 thread 면 블로그가 앞 글 주소에 고쳐 씀
+        **({"market": "us"} if US else {}),             # 미국 글 (12-19): 한국 글에는 칸을 안 붙인다 — 없으면 kr
     })
     return slug
 
@@ -1063,7 +1206,7 @@ def to_blog(blog_db, doc_id, post, ev, today, now):
 def link_facts(db, blog_db, facts_run, events, now):
     """28절 R37: 이번 실행 facts 문서의 사건마다 post(글 slug)를 다시 붙인다 — 방금 쓴 글까지. 붙인 사건 수."""
     from google.cloud.firestore_v1.base_query import FieldFilter
-    got = links.assign(events, links.recent_posts(db, blog_db, now))
+    got = links.assign(events, links.recent_posts(db, blog_db, now, coll=coll("posts")))
     n = 0
     for d in blog_db.collection("facts").where(filter=FieldFilter("run", "==", str(facts_run))).stream():
         evs = d.to_dict().get("events", [])
@@ -1089,14 +1232,18 @@ def main():
     if not llm.key():
         log("GEMINI_API_KEY가 없어 글을 쓰지 않습니다")
         return
-    sets = list(db.collection("eventsets").order_by("createdAt", direction=firestore.Query.DESCENDING).limit(1).stream())
+    if US:
+        names.HIDE = False
+        if not BLOG_US_POSTS:
+            blog_db = None                                 # 블로그가 미국 글을 받을 준비 전: 수집기 posts_us 에만
+    sets = list(db.collection(coll("eventsets")).order_by("createdAt", direction=firestore.Query.DESCENDING).limit(1).stream())
     if not sets:
         log("사건 목록이 없어 글을 쓰지 않습니다")
         return
     es = sets[0].to_dict()
     since = now - timedelta(hours=DEDUP_HOURS)
     recent, thread_posts = [], {}
-    for d in db.collection("posts").where(filter=FieldFilter("createdAt", ">=", now - timedelta(days=threads.DAYS))).stream():
+    for d in db.collection(coll("posts")).where(filter=FieldFilter("createdAt", ">=", now - timedelta(days=threads.DAYS))).stream():
         p = d.to_dict()
         if p.get("createdAt") and p["createdAt"] >= since:
             recent.append((set(p.get("eventKey", [])), p.get("thread") or ""))
@@ -1114,6 +1261,7 @@ def main():
         f"주체가 달라 뺀 사실 줄 {tally['subjectDropped']}개(줄이 안 남은 사건 {tally['noRows']}개)"
         + (f" · thread 호출 실패로 건너뛴 1급 한 곳 사건 {tally['failedSkip']}개" if tally["failedSkip"] else ""))
     today = now.astimezone(KST)
+    day = now.astimezone(NY) if US else today             # 글 속 날짜의 기준 (블로그 date 칸은 한국 날짜 그대로)
     stats = {"ok": 0, "failed": 0, "skipped": 0, "blog": 0}
     for i, ev in enumerate(chosen):
         if time.monotonic() - t_write > WRITE_MINUTES * 60:   # 작업 시간 제한(90분)에 끊기면 뒤 단계(블로그 사실 줄에 글 이어 붙이기)가 빠진다
@@ -1121,7 +1269,7 @@ def main():
             log(f"⑥ 글쓰기 {WRITE_MINUTES}분이 지나 남은 {stats['late']}편은 쓰지 않음")
             break
         try:
-            post, issues, tries, used, fact = write_one(ev, today)
+            post, issues, tries, used, fact = write_one(ev, day)
         except llm.LLMError as e:
             stats["skipped"] += 1
             log(f"⑥ {i + 1}편: Gemini 실패로 건너뜀 ({e})")
@@ -1131,7 +1279,7 @@ def main():
         status = "초안" if not issues else "검사 실패"
         stats["ok" if not issues else "failed"] += 1
         doc_id = f"{run_id}-{i + 1}"
-        db.collection("posts").document(doc_id).set({
+        db.collection(coll("posts")).document(doc_id).set({
             "status": status, "title": post["title"] if post else "", "body": post["body"] if post else "",
             "slug": post.get("slug", "") if post else "", "factRemoved": fact["removed"], "factModel": fact["model"],
             "summary": post.get("summary", "") if post else "", "banner": post.get("banner", {}) if post else {},
@@ -1145,6 +1293,7 @@ def main():
             "eventKey": event_key(ev), "edition": es.get("edition"), "run": str(run_id), "createdAt": now,
             "thread": ev.get("thread", ""), "firstSeen": ev.get("firstSeen", ""), "oneGrade": bool(ev.get("single")),
             "material": material(ev),                   # 71절 R100 ②: 다음 글이 새 사실이 있는지 견줄 재료 꼴 (비공개)
+            **({"market": "us"} if US else {}),
         })
         if not issues and blog_db is not None:
             try:

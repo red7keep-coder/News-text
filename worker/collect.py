@@ -66,6 +66,11 @@ VIA = [("AP", 901, re.compile(r"\(AP\)|Associated Press")),              # R79: 
        ("Bloomberg", 903, re.compile(r"\(Bloomberg\)|Bloomberg News"))]
 
 
+# 다시 싣는 곳이 아닌 곳은 본문 머리 기사 출처 표시만 본다 — 'according to the Associated Press' 같은 인용은 자기 취재다
+WIRE_DATELINE = [("AP", 901, re.compile(r"\(AP\)\s*[—–-]")), ("Reuters", 902, re.compile(r"\(Reuters\)\s*[—–-]")),
+                 ("Bloomberg", 903, re.compile(r"\(Bloomberg\)\s*[—–-]"))]
+
+
 def coll(name):
     return f"{name}_us" if US else name
 OUTLOOK_EXTRA = 10         # 시장 전망 기사를 본문 받기에 따로 더 넣을 수 (MAX_FETCH와 따로, 25절 Q25)
@@ -870,6 +875,28 @@ def map_unit(row):
     return material_map.unit_of_event_facts(row["event"], [f["what"] for f in row["facts"]])
 
 
+def us_map_lines(db, events, now):
+    """미국 회차: 글쓰기가 고를 사건(두 곳 이상이거나 eligible 사실이 있는 것)에만 재료 줄을 붙인다. (붙인 사건 수, 단위 수)."""
+    want = [e for e in events if e["facts"] and (e["sourceCount"] >= 2 or any(f.get("eligible") for f in e["facts"]))]
+    units, rows = {}, {}
+    for e in want:
+        r = blog_event(e)
+        if r["facts"]:
+            k, src, text = map_unit(r)
+            units.setdefault(k, (src, text))
+            rows[id(e)] = k
+    if not units:
+        return 0, 0
+    emap = material_map.label(units, map_names(None, events), db, now)
+    n = 0
+    for e in want:
+        m = emap.get(rows.get(id(e)))
+        if m and m.get("map_line"):
+            e["map_line"] = m["map_line"]
+            n += 1
+    return n, len(units)
+
+
 def judge_events(events, emap, dmap):
     """사건마다 재료 줄 · 대상별 방향을 붙인다(write.py 질문표용 — e['map_line'] · e['map_dirs']). 붙인 사건 수."""
     n = 0
@@ -1088,10 +1115,14 @@ def tag_sources(chosen, texts, grades, onames, same=None):
         return
     for c in chosen:
         g, name, src = grades.get(c["no"], "") or "news", onames.get(c["no"], ""), c["no"]
+        head = (texts.get(c["id"]) or "")[:800]
         if g == RELAY:
-            head = (texts.get(c["id"]) or "")[:800]
             hit = next(((v, n) for v, n, rx in VIA if rx.search(head)), None)
             g, name, src = ("news", hit[0], hit[1]) if hit else ("opinion", name, src)
+        else:                                     # 12-19: 어느 곳이든 통신사 기사를 그대로 실었으면(본문 머리 '(AP)' 꼴) 그 통신사 한 출처로
+            hit = next(((v, n) for v, n, rx in WIRE_DATELINE if rx.search(head)), None)    # (Independent · Al Jazeera 가 AP · 로이터를 다시 실음)
+            if hit:
+                g, name, src = "news", hit[0], hit[1]
         c.update(grade=g, oname=name, srcNo=src)
 
 
@@ -1845,8 +1876,9 @@ def main():
                 db.collection(coll("articles")).where(filter=FieldFilter("extractedAt", ">=", since)).stream()]
         events = build_events(arts, stats, same)
         th_note = {}
-        if not US:                                    # 69절 · 70절 · 71절: 날짜 넘어 같은 일 잇기, 같은 회차 같은 일 합치기
-            try:
+        threads.MARKET = MARKET
+        if True:                                      # 69절 · 70절 · 71절: 날짜 넘어 같은 일 잇기, 같은 회차 같은 일 합치기
+            try:                                      # (12-19 미국 글쓰기: 미국 회차도 — 글 고르기 기준 eligible 을 사건 목록에 남기고 지난 글과 잇는다)
                 t7 = tok_snap()
                 events = link_threads(db, events, now, same)
                 th = threads.stats
@@ -1857,6 +1889,14 @@ def main():
             except Exception as e:                    # 못 붙여도 수집은 이어 간다 (thread 없는 사건 = 블로그 임시 규칙)
                 th_note = {"threadFailed": True}
                 log(f"   같은 일(69절)을 못 붙임 ({type(e).__name__})")
+                annotate_eligible(events)             # 고르기 기준은 잇기가 실패해도 남긴다
+        if US:                                        # 미국 글쓰기: 글로 쓸 사건만 재료 줄(질문표) — 방향(73절)은 한국 업종표라 안 붙인다
+            try:
+                t6 = tok_snap()
+                n_, k_ = us_map_lines(db, events, now)
+                log(f"   재료 줄(미국 글 사건): 사건 {n_}개 · 단위 {k_}개{tok_since(t6)}")
+            except Exception as e:
+                log(f"   미국 재료 줄을 못 붙임 ({type(e).__name__})")
         db.collection(coll("eventsets")).document(str(run_id)).set({
             "createdAt": now, "since": since, "articles": len(arts), "events": events, **th_note,
             "edition": now.astimezone(KST).strftime("%Y-%m-%d %H시"),
