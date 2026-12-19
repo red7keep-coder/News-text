@@ -847,6 +847,16 @@ def new_facts(ev, past):
     return [m for m in material(ev) if not _covered(m, past)]
 
 
+def thread_fits(th, ev):
+    """thread(처음 날-종목 코드-해시)의 종목 코드가 글 재료 사실 줄의 종목에 있나. 코드가 없는 thread 는 그대로 둔다.
+    12-19: 마이크론 사건에 대우건설 사실이 섞여, 주체 거르기 뒤 대우건설 글이 삼성전자 · 마이크론 thread 로 나가 앞 글 주소를 덮었다."""
+    parts = (th or "").split("-")
+    code = parts[3] if len(parts) >= 5 else ""
+    if not re.fullmatch(r"\d{6}", code):
+        return True
+    return code in {s.get("code") for f in ev.get("facts", []) for s in f.get("stocks") or []}
+
+
 def pick(events, recent, n, thread_posts=None, failed=False, tally=None):
     """⑤ 고르기 (70절 R99 · R100): 2곳 이상 사건 먼저, 그다음 1급 한 곳 사건(eligible 사실이 있는 것). 곳 수 많은 순.
     recent: [(참고 기사 주소 집합, thread)] 지난 DEDUP_HOURS 글 — 주소 절반 겹침 거르기는 thread 없는 글(첫 적용 전)과만,
@@ -871,6 +881,10 @@ def pick(events, recent, n, thread_posts=None, failed=False, tally=None):
         if p is None:
             tally["noRows"] += 1
             continue
+        if th and not thread_fits(th, p):              # 12-19: 묶기가 다른 회사 사실을 섞어 글 주체와 thread 종목이 다름 → 앞 글을 덮지 않게 새 글로
+            p = dict(p, thread="", firstSeen="")
+            th = ""
+            tally["threadDropped"] += 1
         if th and th in thread_posts:
             if not new_facts(p, thread_posts[th]):
                 tally["noNew"] += 1                     # 71절 R100 ② (나): 새 사실 없음 = 겹치는 글
