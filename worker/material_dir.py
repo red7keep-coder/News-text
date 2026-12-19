@@ -106,6 +106,9 @@ def check(ans, evs):
             probs[i] = "목록에 없는 값"
         elif act != "없음" and (not f or any(n < 1 or n > len(ev["facts"]) for n in f)):
             probs[i] = "근거 사실 번호가 없거나 범위 밖"
+        elif act == "없음" and any(n < 1 or n > len(ev["facts"]) for n in f):   # 12-19: '없음' 답의 범위 밖 번호가 guard 를 멈췄다
+            f = [n for n in f if 0 < n <= len(ev["facts"])]
+            ok[i] = dict(r, f=f)
         elif act in ("올림", "내림", "그대로") and not obj:
             probs[i] = "올림 · 내림인데 obj 없음"
         else:
@@ -118,7 +121,7 @@ def check(ans, evs):
 
 def guard(ev, a):
     """파이썬 대조: 근거 사실에 움직임 글자가 없거나, 사건 이름과 근거 사실의 방향 낱말이 어긋나면 '모름' 까닭을 돌려준다."""
-    txt = " ".join(ev["facts"][n - 1]["what"] for n in a["f"])
+    txt = " ".join(ev["facts"][n - 1]["what"] for n in a["f"] if 0 < n <= len(ev["facts"]))
     if a["act"] in ("올림", "내림") and not MOVE_WORDS.search(txt):
         return "근거 사실에 움직임 글자가 없음"
     if a["act"] in ("올림", "내림"):
@@ -316,7 +319,7 @@ def proc_rule(ev, a):
     line = ev["map_line"] or ""
     if line not in PROC_LINES or a is None or a["act"] not in POS:
         return None
-    txt = " ".join(ev["facts"][n - 1]["what"] for n in a["f"])
+    txt = " ".join(ev["facts"][n - 1]["what"] for n in a["f"] if 0 < n <= len(ev["facts"]))
     if NOPROC.search(txt) and not OUTCOME.search(txt) and not LICENSE.search(txt):
         return "없음", "특허 · 신청 · 공동 연구 단계(8절 덧붙임)"
     if line == "A7-2" and not OUTCOME.search(txt):

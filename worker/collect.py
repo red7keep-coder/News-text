@@ -959,21 +959,22 @@ def write_chains(db, blog_db, run_id, events, emap, dmap, now, stats):
     pairs = [(e, dict(r, _src=e["facts"])) for e, r in ((e, blog_event(e, "", emap, dmap)) for e in events if e["facts"]) if r["facts"]]
     rows = [r for _, r in pairs]
     facts = [f for e in events for f in e["facts"]]
-    open_, seen = chains_mod.load(db)
-    out = chains_mod.link(rows, facts, open_, now.isoformat(), seen)
+    open_, seen, pending = chains_mod.load(db)
+    out, updates = chains_mod.link(rows, facts, open_, now.isoformat(), seen, pending)
     for e, r in pairs:                                    # 글쓰기(write.py)용: 사건에 사슬 표시 — eventsets 를 다시 쓸 때 같이 감
         if r.get("_chain"):
             e["chain"] = r["_chain"]
-    removed = chains_mod.prune(open_, now, seen)
-    chains_mod.save(db, open_, removed, seen)
-    if out:
+    removed = chains_mod.prune(open_, now, seen, pending)
+    chains_mod.save(db, open_, removed, seen, pending)
+    if out or updates:                                    # 79절 R115: 갱신 줄(updates)은 같은 문서에 — 블로그가 rid 로 원래 줄을 고친다
         blog_db.collection("chains").document(f"{run_id}-1").set({
-            "run": str(run_id), "part": 1, "parts": 1, "createdAt": now, "version": 1, "count": len(out), "rows": out})
+            "run": str(run_id), "part": 1, "parts": 1, "createdAt": now, "version": 1, "count": len(out), "rows": out,
+            "updates": updates})
     today = now.astimezone(KST).strftime("%Y-%m-%d")
     write_open_chains(blog_db, run_id, chains_mod.open_view(open_, today), now, today)
     stats["chains"] = {"rows": len(out), **dict(chains_mod.stats)}
     log("   " + chains_mod.tally_line(out, open_, today) + f" (단계 코드 {chains_mod.stats['code']} · AI {chains_mod.stats['ai']} · "
-        f"다시 실림 {chains_mod.stats['repeat']}){tok_since(t0)}")
+        f"다시 실림 {chains_mod.stats['repeat']} · 갱신 줄 {len(updates)}){tok_since(t0)}")
 
 
 def write_facts(blog_db, run_id, events, copied_dropped, now, links=None, mmap=None, dmap=None):
