@@ -8,6 +8,7 @@
 모든 글: 1 무슨 일인가(첫 문장) · 4 확정인가 추진인가 · 2 누가 밝혔나. 앞선 단계가 있으면 21 · 23 앞에 무엇이 있었고 지금 어디까지.
 """
 
+SIZE_Q = "얼마나 큰 일인가 (금액 · 건수 · 비율 같은 핵심 숫자)"   # 줄 질문이 없을 때 (재료 줄 '여럿' · 빈칸 — 12-19 우리은행 14,175건이 빠짐)
 COMMON = ["무슨 일인가 (첫 문장에 한 줄로)", "확정된 일인가, 추진 · 검토 중인 일인가", "누가 밝힌 것인가 (회사 · 정부 · 언론 보도)"]
 STEPS_Q = "이 일은 어디서 시작해 지금 어느 단계인가 (앞선 단계와 날짜)"
 HOLD_Q = "회사는 무엇을 부인했거나 아직 정하지 않았다고 했나, 다시 알릴 날은 언제인가"
@@ -107,6 +108,6 @@ def for_line(line):
 
 def block(line, has_steps=False, hold=False, stage=""):
     """프롬프트에 넣을 질문 줄. 번호 순서 = 글에서 답하는 순서. stage = 사슬 단계(74절, 사슬이 아니면 '')."""
-    own = STAGE_Q[stage] if stage in ("끝", "끊김") else STAGE_Q.get(stage, []) + for_line(line)
+    own = STAGE_Q[stage] if stage in ("끝", "끊김") else STAGE_Q.get(stage, []) + (for_line(line) or [SIZE_Q])
     qs = COMMON[:1] + (([STEPS_Q] if has_steps else []) + ([HOLD_Q] if hold else []) + own + COMMON[1:])
     return "\n".join(f"{i}. {q}" for i, q in enumerate(dict.fromkeys(qs), 1))

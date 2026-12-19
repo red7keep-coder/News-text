@@ -49,6 +49,7 @@ BUSY_WAIT = 300            # Gemini 혼잡(503)이면 5분 쉬고
 BUSY_ROUNDS = 2            # 두 번까지 다시
 MAX_CHARS = 900                   # 하한은 없앰(사용자 12-19: 질문에 답하는 글은 짧으면 짧은 대로). 작은 제목 줄은 세지 않는다
 HEAD_MAX = 16                     # 작은 제목 길이 (띄어쓰기 포함)
+ASK_END = re.compile(r"(나|가|까|지|냐|니|요|은|는|언제|얼마|무엇|누구|어디|왜|어떻게)$")   # 물음꼴 끝 (12-19 라이트가 '새로운 기능'처럼 이름 꼴로 씀)
 # 강조 (블로그 12절 R16, 11-22): **결과** 문단마다 1곳 · ==재료에 있는 이유== 문단마다 0 ~ 2곳. 어기면 고쳐 쓰지 않고 표시만 뗀다
 BOLD_PARA, HL_PARA, MARK_LEN = 1, 2, (2, 25)
 BANNER_TITLES, BANNER_KEYS = 3, 3      # 배너 제목 후보 · 아래 요약 낱말 수 (R13 · R14)
@@ -184,7 +185,7 @@ JSON만 답하세요: {{"items":[{{"n":번호,"ok":true 또는 false,"facts":[�
 """
 
 # 투자 권유 · 평가어 (사실 보도에 쓰이는 '순매수 · 순매도 · 매수세 · 매도세 · 매수 의견'은 뺀다)
-ADVICE = re.compile(r"(?<!순)(매수|매도)(?!세|우위|의견|\s?의견|액|량|대금|잔고|청구)|추천|사세요|파세요|담아|저가 매수|비중 (확대|축소)|투자 기회")
+ADVICE = re.compile(r"(?<!순)(매수|매도)(?!세|우위|의견|\s?의견|액|량|대금|잔고|청구|인|자|측)|추천|사세요|파세요|담아|저가 매수|비중 (확대|축소)|투자 기회")
 OPINION = re.compile(r"호재|악재|기대감|우려|전망된다|전망입니다|보입니다|것으로 보|좋은|나쁜|긍정적|부정적")
 BANNED = [(re.compile(r"\d{4}\.\d{1,2}\.\d{1,2}"), "날짜를 '2026.11.19'처럼 썼습니다. '19일' · '11월 19일'처럼 쓰세요"),
           (re.compile(r"—"), "줄표(—)를 썼습니다"), (re.compile(r"섹터"), "'섹터'라는 말을 썼습니다"),
@@ -380,6 +381,9 @@ def day_word(when, today):
 def check_dates(text, today):
     """올해 연도 · 이번 달을 붙인 날짜 (11-20 사용자: '2026년 11월 20일' 말고 '20일')."""
     issues = []
+    iso = re.search(r"\d{4}[-./]\d{1,2}[-./]\d{1,2}", text)   # 12-19 라이트 시험: '2027-01-13일'
+    if iso:
+        issues.append(f"날짜 '{iso.group()}'는 '2027년 1월 13일' · '10월 31일' · '19일'처럼 글로 쓰세요")
     for m in re.finditer(r"(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일", text):
         y, mo = int(m.group(1) or today.year), int(m.group(2))
         if y == today.year and (m.group(1) or mo == today.month):
@@ -400,6 +404,7 @@ def check_dates(text, today):
 
 DAY = re.compile(r"(?<!\d)(?:\d{4}년\s*)?(?:\d{1,2}월\s*)?\d{1,2}일(?!\s*(간|동안|째|이동))")
 BARE = re.compile(r"(?<![\d,.])\d{5,}(?![\d,]|\s*년)")
+BARE4 = re.compile(r"(?<![\d,.])\d{4}(?=\s*(조|억|만|원|달러|엔|유로|건|명|대|개|주|톤|채|세대))")
 
 
 def check_repeat_dates(body):
@@ -414,9 +419,25 @@ def check_repeat_dates(body):
     return []
 
 
+MAN_MIX = re.compile(r"(?<![\d,.])(\d{1,4})만\s?(\d{1,3},\d{3}|\d{1,4})(?![\d,]|\s*(천|백|십|만|억|조))")
+
+
+def digit_style(text):
+    """모델에게 고쳐 쓰라 하지 않고 코드로 (12-19 라이트 시험: 두 번 시켜도 '14175' 그대로).
+    '1만4,175건' → '14,175건' · 쉼표 없는 큰 숫자 → 쉼표. 0으로 시작하는 숫자(종목 코드)는 그대로."""
+    def man(m):
+        rest = int(m.group(2).replace(",", ""))
+        return f"{int(m.group(1)) * 10000 + rest:,}" if rest < 10000 else m.group(0)
+
+    def comma(m):
+        return m.group(0) if m.group(0).startswith("0") else f"{int(m.group(0)):,}"
+    t = MAN_MIX.sub(man, text or "")
+    return BARE4.sub(comma, BARE.sub(comma, t))
+
+
 def check_commas(text):
     """쉼표 없는 큰 숫자 (11-20: '30063원' → '30,063원')."""
-    m = BARE.search(text)
+    m = BARE.search(text) or BARE4.search(text)        # 12-19: '1330억 달러' (네 자리 + 단위) — 사실 확인이 '1,330억'과 다르다고 봄
     if m:
         return [f"숫자 '{m.group()}'에 쉼표를 넣으세요 (예: '{int(m.group()):,}')"]
     return []
@@ -648,6 +669,8 @@ def check(post, ev, ok_set, bad_set, fact_text, today=None):
             issues.append(f"작은 제목 '{h}'가 {len(h)}자입니다. {HEAD_MAX}자 이내로 줄이세요")
         if re.search(r"\d", h):
             issues.append(f"작은 제목 '{h}'에 숫자를 쓰지 마세요")
+        elif not ASK_END.search(h):
+            issues.append(f"작은 제목 '{h}'를 독자가 묻는 물음꼴로 바꾸세요 (예: '언제까지 짓나' · '얼마짜리인가' · '무엇이 달라지나')")
     if len(set(hs)) < len(hs):
         issues.append("같은 작은 제목을 두 번 썼습니다")
     hs = " ".join(hs)
@@ -679,7 +702,7 @@ def check(post, ev, ok_set, bad_set, fact_text, today=None):
     for s in ev.get("sources", []):                         # 기사 제목과 겹치는 표현 (본문은 없으므로 제목과 비교)
         st = re.sub(r"\s+", " ", clean_title(s.get("title")))
         m = SequenceMatcher(None, st, title + " " + body).find_longest_match(0, len(st), 0, len(title) + 1 + len(body))
-        if m.size >= 15:
+        if m.size >= 15 and st[m.a:m.a + m.size].strip() not in fact_text:   # 재료 사실 줄에도 있는 말(고유 이름)은 베낀 것이 아님 (12-19)
             issues.append(f"기사 제목과 {m.size}자가 겹칩니다('{st[m.a:m.a + m.size]}'). 새 말로 쓰세요")
             break
     return list(dict.fromkeys(issues))
@@ -707,6 +730,19 @@ def split_body(raw):
     for pi, para in enumerate(paras):
         out += [(pi, x.strip()) for x in re.split(r"(?<=[.?!])\s+", para.strip()) if x.strip()]
     return out
+
+
+def _head_issue(x):
+    return x.startswith(("둘째 문단부터", "작은 제목", "같은 작은 제목"))
+
+
+def drop_bad_heads(raw):
+    """물음꼴 · 길이 · 숫자 규칙에 맞지 않거나 겹치는 작은 제목을 떼고, 하나라도 빠졌으면 모두 뗀다(제목 있는 문단 · 없는 문단이 섞이지 않게)."""
+    paras = [x for x in re.split(r"\n\s*\n", raw or "") if x.strip()]
+    hs = [split_head(p)[0] for p in paras]
+    ok = [bool(h) and len(h) <= HEAD_MAX and not re.search(r"\d", h) and ASK_END.search(h) and hs.count(h) == 1 for h in hs[1:]]
+    keep = bool(ok) and all(ok)
+    return "\n\n".join((f"## {hs[i]}\n" if keep and i else "") + split_head(p)[1] for i, p in enumerate(paras))
 
 
 def para_heads(raw):
@@ -838,11 +874,15 @@ def write_one(ev, today):
                 "slug": slugify(str(out.get("slug") or "")), "summary": fp(plain(str(out.get("summary") or ""))).strip(),
                 "banner": tidy_banner(out.get("banner"))}
         for k in ("title", "summary", "body"):                # 12-07: 남은 '회사 측'은 코드로 회사 이름으로
-            post[k], done = name_company(post[k], company)
+            post[k], done = name_company(digit_style(post[k]), company)
             named += [d for d in done if d not in named]
         issues = check(post, ev, ok_set, bad_set, fact_text, today)
         if not issues:
             break
+    if post and issues and all(_head_issue(x) for x in issues):   # 작은 제목만 걸리면 글을 버리지 않고 맞지 않는 제목만 뗀다 (12-19 라이트)
+        post = dict(post, body=drop_bad_heads(post["body"]))
+        issues = [x for x in check(post, ev, ok_set, bad_set, fact_text, today) if not _head_issue(x)]
+        named.append("작은 제목 뗌")
     fact = {"removed": [], "model": "", "summaryDropped": "", "numberStyle": [], "company": company, "named": named}
     if post and not issues and post.get("summary"):           # 요약은 고쳐 쓰지 않는다: 걸리면 비우고 블로그가 대체한다 (12절)
         why = summary_issue(post["summary"], ok_set, bad_set, fact_text, today, hidden_names(ev))
