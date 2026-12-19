@@ -101,6 +101,7 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
   작은 제목은 {head_max}자 이내, 물음표 · 숫자 · 강조 표시 없이. 같은 작은 제목을 두 번 쓰지 않습니다.
   '확정인가 추진인가' · '누가 밝혔나'는 작은 제목을 달지 않습니다. 따로 문장도 두지 않고, 다른 문장의 동사(체결했습니다 · 추진합니다)와 주어(○○는 공시했습니다)로 드러냅니다.
   '이미 완료된 일입니다' · '확정된 사안입니다' 같은 선언 문장을 쓰지 않습니다.
+  관계자의 다짐 · 포부 · 각오('성공적으로 완수하겠다' · '최선을 다하겠다' · '경험을 바탕으로')는 질문의 답이 아니므로 쓰지 않습니다.
   재료 가운데 어느 질문의 답도 아닌 사실은 꼭 필요한 것만 짧게 쓰거나 뺍니다.
 - 분량: 본문(작은 제목 빼고) {max_chars}자 이내. 하한은 없습니다. 문단 사이는 빈 줄.
   재료가 적으면 짧게 씁니다. 답할 것이 첫 문단뿐이면 첫 문단만 씁니다. 분량을 채우려고 같은 사실을 다른 말로 되풀이하지 않습니다. 한 사실은 글 전체에서 한 번만 씁니다.
@@ -806,6 +807,8 @@ def top_sector(ev):
 
 
 def write_one(ev, today):
+    if ev.get("write_title"):                                 # 프롬프트 '사건:' 줄 · 대표 회사 고르기만 (사건 이름 자체는 열쇠라 그대로)
+        ev = dict(ev, title=ev["write_title"])
     facts, agreed, single, ok_set, bad_set, fact_text = materials(ev, today)
     date = f"{today.year}년 {today.month}월 {today.day}일"
     company = main_company(ev)
@@ -819,7 +822,7 @@ def write_one(ev, today):
                   + (f" 재료에 다시 알릴 날({day_word(hold_day, today)})이 있으면 씁니다." if hold_day else "") + "\n")
     base = dict(title=ev["title"], cat=CAT_KO.get(ev.get("cat"), "그 밖"), date=date, day=today.day, company_line=company_line,
                 facts=facts, agreed=agreed, single=single, people=people_lines(ev, company),
-                steps=steps, questions=questions.block(ev.get("map_line"), bool(prev_steps(ev)), hold),
+                steps=steps, questions=questions.block(ev.get("map_line"), bool(prev_steps(ev)), hold, (ev.get("chain") or {}).get("stage", "")),
                 head_max=HEAD_MAX, max_chars=MAX_CHARS, title_max=TITLE_MAX, count_rule=number_style.RULE_KO[2:])
     post, issues, tries, used, named = None, [], 0, [], []
     for tries in range(1, WRITE_TRIES + 1):
@@ -899,13 +902,22 @@ def prep(ev):
                 dropped += 1
                 continue
             keep.append(f)
+        gone = {threads.norm(f.get("subject")) for f in ev.get("facts", []) if f not in keep}
         rows = keep
     if not rows:
         return None, dropped
+    wt, tn = "", threads.norm(ev.get("title"))
+    if subj and dropped and main not in tn and (any(len(g) >= 2 and g in tn for g in gone) or "기타" in tn):
+        # 12-19: 대우건설 줄만 남았는데 사건 이름은 '마이크론 실적' — 떼어 낸 주체가 이름에 든 때만 (뉴욕증시 ↔ 다우지수는 그대로)
+        f0 = next(f for f in rows if _same_subj(threads.norm(f.get("subject")), main))
+        stock = {threads.norm(st.get("name")) for f in rows for st in f.get("stocks") or [] if st.get("code")}
+        if stock and not any(len(x) >= 2 and x in tn for x in stock):   # 종목 있는 일만 (미 상원 · 고용동향 · 금감원은 이름 그대로)
+            sj, ob = str(f0.get("subject") or "").strip(), str(f0.get("object") or "").strip()
+            wt = sj if not ob or threads.norm(ob) == threads.norm(sj) else f"{sj}, {ob}"
     one = {_num_key(n) for f in rows if f.get("oneGrade") for n in f.get("numbers") or []}
     numbers = [dict(n, agreed=True, oneGrade=True) if not n.get("agreed") and _num_key(n) in one else n
                for n in ev.get("numbers", [])]
-    return dict(ev, facts=rows, numbers=numbers), dropped
+    return dict(ev, facts=rows, numbers=numbers, **({"write_title": wt} if wt else {})), dropped
 
 
 def material(ev):

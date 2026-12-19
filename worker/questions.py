@@ -12,6 +12,14 @@ COMMON = ["무슨 일인가 (첫 문장에 한 줄로)", "확정된 일인가, �
 STEPS_Q = "이 일은 어디서 시작해 지금 어느 단계인가 (앞선 단계와 날짜)"
 HOLD_Q = "회사는 무엇을 부인했거나 아직 정하지 않았다고 했나, 다시 알릴 날은 언제인가"
 
+# 사슬 단계(74절)별 질문 (12-19 목업: 끝난 인수에 '누구를 얼마에 사나 · 남은 절차'를 묻던 것)
+#   끝 · 끊김 = 재료 줄 질문 대신 이것, 추진 = 재료 줄 질문 앞에 이것
+STAGE_Q = {
+    "끝": ["무엇이 마무리됐나 (완료 · 출범 · 허가 같은 결과)", "그래서 무엇이 달라지나 (규모 · 숫자 · 언제부터)", "남은 일이 있나 (재료에 있을 때만)"],
+    "끊김": ["무엇이 무산 · 철회 · 중단됐나", "왜 그렇게 됐나 (누가 밝힌 까닭)", "앞서 무엇을 하기로 했었나"],
+    "추진": ["어디까지 왔나 (검토 · 협상 · 추진 중), 아직 정해지지 않은 것은 무엇인가"],
+}
+
 # 줄 앞머리 → 질문 (긴 앞머리가 먼저 맞음)
 BY_LINE = {
     "A1-1": ["매출 · 이익이 얼마이고 지난해 같은 때보다 늘었나 줄었나", "시장 예상보다 높았나 낮았나", "무엇 때문에 늘었나 · 줄었나 (회사가 밝힌 이유)"],
@@ -97,7 +105,8 @@ def for_line(line):
     return []
 
 
-def block(line, has_steps=False, hold=False):
-    """프롬프트에 넣을 질문 줄. 번호 순서 = 글에서 답하는 순서."""
-    qs = COMMON[:1] + (([STEPS_Q] if has_steps else []) + ([HOLD_Q] if hold else []) + for_line(line) + COMMON[1:])
+def block(line, has_steps=False, hold=False, stage=""):
+    """프롬프트에 넣을 질문 줄. 번호 순서 = 글에서 답하는 순서. stage = 사슬 단계(74절, 사슬이 아니면 '')."""
+    own = STAGE_Q[stage] if stage in ("끝", "끊김") else STAGE_Q.get(stage, []) + for_line(line)
+    qs = COMMON[:1] + (([STEPS_Q] if has_steps else []) + ([HOLD_Q] if hold else []) + own + COMMON[1:])
     return "\n".join(f"{i}. {q}" for i, q in enumerate(dict.fromkeys(qs), 1))
