@@ -306,16 +306,27 @@ def us_block(ev):
             "- 미국 증시는 '뉴욕증시', 지수는 'S&P 500지수' · '나스닥종합지수' · '다우지수'로 씁니다.\n")
 
 
+CORP_TAIL = re.compile(r"(?:\s?(?:테크놀로지스?|테크놀러지|코퍼레이션|코프|홀딩스|그룹|인터내셔널|컴퍼니|커뮤니케이션즈|파마슈티컬스?|"
+                       r"시스템즈|인더스트리즈|에너지|헬스케어|바이오사이언스|플랫폼스|랩스|인크))+")
+
+
 def add_tickers(text, ev):
     """본문에 목록 한글 이름이 나오는데 티커가 한 번도 없으면 처음 나온 곳 뒤에 '(MU)'를 붙인다(고쳐 쓰지 않음). [붙인 것]."""
     done = []
     for raw, code, ko in us_names(ev):
+        moved = re.sub(rf"\({re.escape(code)}\)({CORP_TAIL.pattern})", rf"\1({code})", text, count=1)   # 모델이 쓴 '마이크론(MU) 테크놀로지'
+        if moved != text:
+            text = moved
+            done.append(f"티커 자리 {code}")
         if not ko or f"({code})" in text:
             continue
         i = text.find(ko)
         if i < 0:
             continue
         j = i + len(ko)
+        m = CORP_TAIL.match(text, j)                      # 12-20: '마이크론(MU) 테크놀로지는' → '마이크론 테크놀로지(MU)는'
+        if m:
+            j = m.end()
         text = text[:j] + f"({code})" + text[j:]
         done.append(f"{ko}({code})")
     return text, done
@@ -1318,6 +1329,13 @@ def main():
     log(f"⑧ 저장: 초안 {stats['ok']}편, 검사 실패 {stats['failed']}편, 건너뜀 {stats['skipped']}편, "
         f"블로그 저장소 {stats['blog']}편" + ("" if blog_db is not None else "(BLOG_PROJECT 없음)") + " · "
         f"Gemini 호출 {llm.stats['calls']}번 {llm.stats['byModel']}" + (f", 오류 {llm.stats['errors']}" if llm.stats["errors"] else ""))
+    try:                                                    # 12-20: 글쓰기 회차 기록 (하루 Gemini 한도 나눔을 실측으로 보려고)
+        db.collection("write_runs").document(str(run_id)).set({
+            "market": MARKET, "startedAt": now, "finishedAt": datetime.now(timezone.utc), "eventset": sets[0].id,
+            "chosen": len(chosen), **stats, "tally": dict(tally), "minutes": round((time.monotonic() - t_write) / 60, 1),
+            "llm": {k: llm.stats[k] for k in ("calls", "byModel", "errors", "tokensIn", "tokensOut")}})
+    except Exception as e:
+        log(f"   글쓰기 기록을 못 남김 ({type(e).__name__})")
 
 
 if __name__ == "__main__":
