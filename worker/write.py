@@ -17,7 +17,8 @@
   강조는 표시만 떼고, 배너는 숫자 든 후보를 빼고, 요약은 숫자 검사 · 사실 확인에 걸리면 비운다.
 
 공개 로그에는 건수 · 상태만 찍는다. 재료 · 글 · 제목 · 주소는 찍지 않는다 (기획안 3절).
-모델: GEMINI_WRITE_MODELS (기본 gemini-4-hydrogen → gemini-3.6-flash). 둘 다 하루 20회 · 분당 5회.
+모델: GEMINI_WRITE_MODELS (기본 gemini-3.5-flash-lite → gemini-3.1-flash-lite, 하루 500회). 12-19 사용자: 글이 질문에 답하는 짧은
+요약이 되어 라이트로 — 나간 글 15편 시험에서 11 ~ 12편 통과. 예전 기본 = gemini-4-hydrogen → gemini-3.6-flash(하루 20회 · 분당 5회).
 사실 확인: GEMINI_CHECK_MODELS (기본 gemini-3.5-flash-lite → gemini-3.1-flash-lite). 하루 500회.
 """
 import html
@@ -34,10 +35,11 @@ import links
 import llm
 import names
 import number_style
+import questions
 import threads
 
 KST = timezone(timedelta(hours=9))
-WRITE_MODELS = [m.strip() for m in (os.environ.get("GEMINI_WRITE_MODELS") or "gemini-4-hydrogen,gemini-3.6-flash").split(",")
+WRITE_MODELS = [m.strip() for m in (os.environ.get("GEMINI_WRITE_MODELS") or "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")
                 if m.strip()]
 CHECK_MODELS = [m.strip() for m in (os.environ.get("GEMINI_CHECK_MODELS") or "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")
                 if m.strip()]
@@ -46,8 +48,9 @@ WRITE_TRIES = 3            # 쓰기 + 고쳐 쓰기 2번
 DEDUP_HOURS = 48
 BUSY_WAIT = 300            # Gemini 혼잡(503)이면 5분 쉬고
 BUSY_ROUNDS = 2            # 두 번까지 다시
-MIN_CHARS, MAX_CHARS = 300, 900   # 600자 하한은 재료가 적은 사건에서 같은 말 되풀이를 낳았다 (11-20)
-FACT_MIN_CHARS = 200              # 사실 확인으로 문장을 지운 글의 하한 (11-22: 300이면 지운 글 5편이 모두 떨어졌다)
+MAX_CHARS = 900                   # 하한은 없앰(사용자 12-19: 질문에 답하는 글은 짧으면 짧은 대로). 작은 제목 줄은 세지 않는다
+HEAD_MAX = 16                     # 작은 제목 길이 (띄어쓰기 포함)
+ASK_END = re.compile(r"(나|가|까|지|냐|니|요|은|는|언제|얼마|무엇|누구|어디|왜|어떻게)$")   # 물음꼴 끝 (12-19 라이트가 '새로운 기능'처럼 이름 꼴로 씀)
 # 강조 (블로그 12절 R16, 11-22): **결과** 문단마다 1곳 · ==재료에 있는 이유== 문단마다 0 ~ 2곳. 어기면 고쳐 쓰지 않고 표시만 뗀다
 BOLD_PARA, HL_PARA, MARK_LEN = 1, 2, (2, 25)
 BANNER_TITLES, BANNER_KEYS = 3, 3      # 배너 제목 후보 · 아래 요약 낱말 수 (R13 · R14)
@@ -70,7 +73,8 @@ CAT_KO = {
     "MARKET_STRUCTURE": "수급 · 시장", "FX_GLOBAL": "환율 · 해외", "CRYPTO": "암호화폐", "REAL_ESTATE": "부동산", "OTHER": "그 밖",
 }
 
-WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니다. 아래 '재료'만 보고 사건 하나를 설명하는 글을 새로 쓰세요.
+WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니다. 아래 '재료'만 보고, 이 소식을 본 독자가 묻는 질문에 답하는 짧은 글을 쓰세요.
+기사를 다시 쓰는 것이 아니라, 아래 '독자의 질문'에 순서대로 답하는 요약입니다.
 재료는 여러 언론사 기사에서 뽑은 사실입니다. 기사 원문은 없으며, 재료에 없는 내용을 더하면 안 됩니다.
 
 사건: {title}
@@ -79,6 +83,9 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
 
 재료 (사실, 괄호는 그 사실을 쓴 독립 출처 수):
 {facts}
+{steps}
+독자의 질문 (이 순서로 답합니다. 재료에 답이 없는 질문은 건너뛰고, '알려지지 않았다'처럼 빈 답을 쓰지 않습니다):
+{questions}
 
 재료에 나오는 사람 (어떻게 쓸지, 아래 '사람' 규칙에 따라 정해 둠):
 {people}
@@ -90,8 +97,16 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
 {single}
 
 규칙:
-- 분량: 본문 {min_chars} ~ {max_chars}자. 문단 2 ~ 5개, 문단 사이는 빈 줄.
-  재료가 적으면 짧게 씁니다. 분량을 채우려고 같은 사실을 다른 말로 되풀이하지 않습니다. 한 사실은 글 전체에서 한 번만 씁니다.
+- 짜임: 첫 문단은 작은 제목 없이, 첫 문장이 1번 질문의 답(무슨 일인가)입니다.
+  둘째 문단부터는 문단마다 맨 앞 줄에 '## 작은 제목'을 두고, 줄을 바꿔 그 답을 씁니다. 질문 순서대로, 한 문단에 질문 하나.
+  작은 제목 = 그 문단이 답하는 독자 질문을 이 소식에 맞게 줄인 물음꼴. 예: '계약 기간은 언제까지인가' → '## 언제까지 짓나'.
+  작은 제목은 {head_max}자 이내, 물음표 · 숫자 · 강조 표시 없이. 같은 작은 제목을 두 번 쓰지 않습니다.
+  '확정인가 추진인가' · '누가 밝혔나'는 작은 제목을 달지 않습니다. 따로 문장도 두지 않고, 다른 문장의 동사(체결했습니다 · 추진합니다)와 주어(○○는 공시했습니다)로 드러냅니다.
+  '이미 완료된 일입니다' · '확정된 사안입니다' 같은 선언 문장을 쓰지 않습니다.
+  관계자의 다짐 · 포부 · 각오('성공적으로 완수하겠다' · '최선을 다하겠다' · '경험을 바탕으로')는 질문의 답이 아니므로 쓰지 않습니다.
+  재료 가운데 어느 질문의 답도 아닌 사실은 꼭 필요한 것만 짧게 쓰거나 뺍니다.
+- 분량: 본문(작은 제목 빼고) {max_chars}자 이내. 하한은 없습니다. 문단 사이는 빈 줄.
+  재료가 적으면 짧게 씁니다. 답할 것이 첫 문단뿐이면 첫 문단만 씁니다. 분량을 채우려고 같은 사실을 다른 말로 되풀이하지 않습니다. 한 사실은 글 전체에서 한 번만 씁니다.
 - 문체: 본문은 합니다체(-했습니다 · -입니다)로 끝냅니다. 모든 문장이 '니다.'로 끝나야 합니다.
 - 제목: 헤드라인체. 명사형으로 끝내고 마침표 없이 {title_max}자 이내.
 - 숫자: '쓸 수 있는 숫자'만 값 그대로 씁니다. 계산 · 반올림 · 환산을 하지 않습니다. 숫자가 없으면 숫자 없이 씁니다.
@@ -171,7 +186,7 @@ JSON만 답하세요: {{"items":[{{"n":번호,"ok":true 또는 false,"facts":[�
 """
 
 # 투자 권유 · 평가어 (사실 보도에 쓰이는 '순매수 · 순매도 · 매수세 · 매도세 · 매수 의견'은 뺀다)
-ADVICE = re.compile(r"(?<!순)(매수|매도)(?!세|우위|의견|\s?의견|액|량|대금|잔고|청구)|추천|사세요|파세요|담아|저가 매수|비중 (확대|축소)|투자 기회")
+ADVICE = re.compile(r"(?<!순)(매수|매도)(?!세|우위|의견|\s?의견|액|량|대금|잔고|청구|인|자|측)|추천|사세요|파세요|담아|저가 매수|비중 (확대|축소)|투자 기회")
 OPINION = re.compile(r"호재|악재|기대감|우려|전망된다|전망입니다|보입니다|것으로 보|좋은|나쁜|긍정적|부정적")
 BANNED = [(re.compile(r"\d{4}\.\d{1,2}\.\d{1,2}"), "날짜를 '2026.11.19'처럼 썼습니다. '19일' · '11월 19일'처럼 쓰세요"),
           (re.compile(r"—"), "줄표(—)를 썼습니다"), (re.compile(r"섹터"), "'섹터'라는 말을 썼습니다"),
@@ -221,17 +236,48 @@ BOLD = re.compile(r"\*\*(.+?)\*\*")
 HL = re.compile(r"==(.+?)==")
 
 
+HEAD = re.compile(r"^[ \t]*#{1,6}[ \t]*(.*)$", re.M)    # 작은 제목 줄 (12-19 사용자: 본문 문단마다 독자 질문 꼴 작은 제목)
+
+
 def plain(body):
     """강조 표시(** · ==)를 뗀 글."""
     return HL.sub(r"\1", BOLD.sub(r"\1", body or "")).replace("**", "").replace("==", "")
+
+
+def split_head(para):
+    """문단 → (작은 제목 또는 '', 글). 작은 제목은 문단 첫 줄의 '## …'."""
+    first, _, rest = (para or "").strip().partition("\n")
+    m = HEAD.fullmatch(first)
+    return (m.group(1).strip(), rest.strip()) if m else ("", (para or "").strip())
+
+
+def heads(body):
+    """본문의 작은 제목 목록."""
+    return [h for h in (split_head(p)[0] for p in re.split(r"\n\s*\n", body or "")) if h]
+
+
+def no_heads(body):
+    """작은 제목 줄을 뗀 본문 (검사 · 글자 세기용)."""
+    return HEAD.sub("", body or "").strip()
+
+
+def tidy_head(h):
+    """작은 제목 다듬기: 강조 표시 · 물음표 · 마침표를 뗀다."""
+    return re.sub(r"\s+", " ", plain(h)).strip().rstrip("?.!？ ").strip()
 
 
 def tidy_marks(body):
     """강조 표시를 규칙에 맞게 다듬는다 — 고쳐 쓰기 호출 없이 코드로 (블로그 12절 R16).
     **결과** 문단마다 BOLD_PARA곳 · ==이유== HL_PARA곳까지. 짝 없음 · 겹침 · 너무 짧거나 긺 · 문장 전체 · 숫자 하나는
     표시만 떼고 글자는 남긴다."""
-    out = []
+    out, carry = [], ""
     for para in re.split(r"\n\s*\n", body or ""):
+        head, para = split_head(para)
+        if head and not para:                                 # 작은 제목만 한 문단으로 떨어져 온 것은 다음 문단에 붙인다
+            carry = head
+            continue
+        head, carry = head or carry, ""
+        head = tidy_head(head) if out else ""                 # 첫 문단(무슨 일인가)에는 작은 제목을 달지 않는다
         for mark in ("**", "=="):
             if para.count(mark) % 2:
                 para = para.replace(mark, "")
@@ -249,8 +295,10 @@ def tidy_marks(body):
 
         para = BOLD.sub(lambda m: keep(m, "**", BOLD_PARA), para)
         para = HL.sub(lambda m: keep(m, "==", HL_PARA), para)
-        out.append(re.sub(r"[ \t]{2,}", " ", para).strip())
-    return "\n\n".join(x for x in out if x)
+        para = re.sub(r"[ \t]{2,}", " ", para).strip()
+        if para:
+            out.append(f"## {head}\n{para}" if head else para)
+    return "\n\n".join(out)
 
 
 def tidy_banner(raw):
@@ -334,6 +382,9 @@ def day_word(when, today):
 def check_dates(text, today):
     """올해 연도 · 이번 달을 붙인 날짜 (11-20 사용자: '2026년 11월 20일' 말고 '20일')."""
     issues = []
+    iso = re.search(r"\d{4}[-./]\d{1,2}[-./]\d{1,2}", text)   # 12-19 라이트 시험: '2027-01-13일'
+    if iso:
+        issues.append(f"날짜 '{iso.group()}'는 '2027년 1월 13일' · '10월 31일' · '19일'처럼 글로 쓰세요")
     for m in re.finditer(r"(?:(\d{4})년\s*)?(\d{1,2})월\s*(\d{1,2})일", text):
         y, mo = int(m.group(1) or today.year), int(m.group(2))
         if y == today.year and (m.group(1) or mo == today.month):
@@ -354,6 +405,7 @@ def check_dates(text, today):
 
 DAY = re.compile(r"(?<!\d)(?:\d{4}년\s*)?(?:\d{1,2}월\s*)?\d{1,2}일(?!\s*(간|동안|째|이동))")
 BARE = re.compile(r"(?<![\d,.])\d{5,}(?![\d,]|\s*년)")
+BARE4 = re.compile(r"(?<![\d,.])\d{4}(?=\s*(조|억|만|원|달러|엔|유로|건|명|대|개|주|톤|채|세대))")
 
 
 def check_repeat_dates(body):
@@ -368,9 +420,25 @@ def check_repeat_dates(body):
     return []
 
 
+MAN_MIX = re.compile(r"(?<![\d,.])(\d{1,4})만\s?(\d{1,3},\d{3}|\d{1,4})(?![\d,]|\s*(천|백|십|만|억|조))")
+
+
+def digit_style(text):
+    """모델에게 고쳐 쓰라 하지 않고 코드로 (12-19 라이트 시험: 두 번 시켜도 '14175' 그대로).
+    '1만4,175건' → '14,175건' · 쉼표 없는 큰 숫자 → 쉼표. 0으로 시작하는 숫자(종목 코드)는 그대로."""
+    def man(m):
+        rest = int(m.group(2).replace(",", ""))
+        return f"{int(m.group(1)) * 10000 + rest:,}" if rest < 10000 else m.group(0)
+
+    def comma(m):
+        return m.group(0) if m.group(0).startswith("0") else f"{int(m.group(0)):,}"
+    t = MAN_MIX.sub(man, text or "")
+    return BARE4.sub(comma, BARE.sub(comma, t))
+
+
 def check_commas(text):
     """쉼표 없는 큰 숫자 (11-20: '30063원' → '30,063원')."""
-    m = BARE.search(text)
+    m = BARE.search(text) or BARE4.search(text)        # 12-19: '1330억 달러' (네 자리 + 단위) — 사실 확인이 '1,330억'과 다르다고 봄
     if m:
         return [f"숫자 '{m.group()}'에 쉼표를 넣으세요 (예: '{int(m.group()):,}')"]
     return []
@@ -404,8 +472,27 @@ def materials(ev, today=None):
     ok_set = set().union(*[_digits(n["value"]) for n in agreed]) if agreed else set()
     bad_set = (set().union(*[_digits(n["value"]) for n in single]) if single else set()) - ok_set
     fact_text = " ".join(seen) + " " + " ".join(f.get("when") or "" for f in ev.get("facts", []))
-    return ("\n".join(facts), "\n".join(map(line, agreed)) or "- 없음", "\n".join(map(line, single)) or "- 없음",
+    steps = step_lines(ev, today)
+    fact_text += " " + " ".join(x["date"] for x in prev_steps(ev))
+    return ("\n".join(facts + steps), "\n".join(map(line, agreed)) or "- 없음", "\n".join(map(line, single)) or "- 없음",
             ok_set, bad_set, fact_text)
+
+
+def prev_steps(ev):
+    """74절 사슬의 앞선 단계(이번 일보다 앞 날짜 · 오래된 것부터). 사슬이 없거나 처음 단계면 []."""
+    ch = ev.get("chain") or {}
+    return [x for x in ch.get("prev") or [] if x.get("date") and x.get("event")]
+
+
+def step_lines(ev, today=None):
+    """재료 끝에 붙는 앞선 단계 줄 — 사실 확인(⑦-2)도 이 줄을 재료로 본다. 숫자는 '쓸 수 있는 숫자'에 없으므로 검사가 막는다."""
+    return [f"- (앞선 단계 · 지난 보도) {day_word(x['date'], today)} {x['event']}" for x in prev_steps(ev)]
+
+
+def is_hold(ev):
+    """73절 방향 유보 = 부인 · 미확정 해명. (유보인가, 다시 알릴 날)"""
+    hs = [d for d in ev.get("map_dirs") or [] if d.get("dir") == "유보"]
+    return bool(hs), next((d.get("hold_until") for d in hs if d.get("hold_until")), "")
 
 
 # 사람 이름 규칙은 names.py (사실 줄과 함께 씀, 사용자 11-25)
@@ -565,13 +652,29 @@ def check(post, ev, ok_set, bad_set, fact_text, today=None):
     title, raw = (post.get("title") or "").strip(), (post.get("body") or "").strip()
     if not title or not raw:
         return ["제목이나 본문이 비었습니다"]
-    body = plain(raw)                                        # 검사는 강조 표시를 뗀 글로 (표시는 tidy_marks가 코드로 다듬음)
+    body = plain(no_heads(raw))                              # 검사는 강조 표시 · 작은 제목을 뗀 글로 (표시는 tidy_marks가 코드로 다듬음)
+    hs = heads(raw)
     if today:
         issues += check_dates(title + " " + body, today)
     issues += check_repeat_dates(body) + check_commas(title + " " + body)
     n = len(body.replace("\n", ""))
-    if n < MIN_CHARS or n > MAX_CHARS:
-        issues.append(f"본문이 {n}자입니다. {MIN_CHARS} ~ {MAX_CHARS}자로 맞추세요")
+    if not body:
+        issues.append("본문이 비었습니다")
+    if n > MAX_CHARS:
+        issues.append(f"본문이 {n}자입니다. {MAX_CHARS}자 이내로 줄이세요")
+    paras = [p for p in re.split(r"\n\s*\n", raw) if p.strip()]
+    if len(paras) > 1 and len(hs) < len(paras) - 1:
+        issues.append("둘째 문단부터 문단마다 맨 앞 줄에 '## 작은 제목'을 다세요")
+    for h in hs:
+        if len(h) > HEAD_MAX:
+            issues.append(f"작은 제목 '{h}'가 {len(h)}자입니다. {HEAD_MAX}자 이내로 줄이세요")
+        if re.search(r"\d", h):
+            issues.append(f"작은 제목 '{h}'에 숫자를 쓰지 마세요")
+        elif not ASK_END.search(h):
+            issues.append(f"작은 제목 '{h}'를 독자가 묻는 물음꼴로 바꾸세요 (예: '언제까지 짓나' · '얼마짜리인가' · '무엇이 달라지나')")
+    if len(set(hs)) < len(hs):
+        issues.append("같은 작은 제목을 두 번 썼습니다")
+    hs = " ".join(hs)
     if len(title) > TITLE_MAX:
         issues.append(f"제목이 {len(title)}자입니다. {TITLE_MAX}자 이내로 줄이세요")
     if title.endswith("."):
@@ -591,16 +694,16 @@ def check(post, ev, ok_set, bad_set, fact_text, today=None):
         issues.append(f"같은 사실을 되풀이한 문장이 {len(rep)}쌍 있습니다 (예: '{a[:30]}' / '{b[:30]}'). "
                       "하나만 남기고, 분량이 줄어도 괜찮습니다")
     for rx, msg in BANNED:
-        if rx.search(title + body):
+        if rx.search(title + body + hs):
             issues.append(msg)
-    if ADVICE.search(title + body):
-        issues.append(f"투자 권유로 읽히는 말('{ADVICE.search(title + body).group()}')을 썼습니다. 빼세요")
-    if OPINION.search(body):
-        issues.append(f"평가 · 전망 말('{OPINION.search(body).group()}')을 썼습니다. 사실만 쓰세요")
+    if ADVICE.search(title + body + hs):
+        issues.append(f"투자 권유로 읽히는 말('{ADVICE.search(title + body + hs).group()}')을 썼습니다. 빼세요")
+    if OPINION.search(body + " " + hs):
+        issues.append(f"평가 · 전망 말('{OPINION.search(body + ' ' + hs).group()}')을 썼습니다. 사실만 쓰세요")
     for s in ev.get("sources", []):                         # 기사 제목과 겹치는 표현 (본문은 없으므로 제목과 비교)
         st = re.sub(r"\s+", " ", clean_title(s.get("title")))
         m = SequenceMatcher(None, st, title + " " + body).find_longest_match(0, len(st), 0, len(title) + 1 + len(body))
-        if m.size >= 15:
+        if m.size >= 15 and st[m.a:m.a + m.size].strip() not in fact_text:   # 재료 사실 줄에도 있는 말(고유 이름)은 베낀 것이 아님 (12-19)
             issues.append(f"기사 제목과 {m.size}자가 겹칩니다('{st[m.a:m.a + m.size]}'). 새 말로 쓰세요")
             break
     return list(dict.fromkeys(issues))
@@ -624,19 +727,38 @@ def _generate(prompt):
 def split_body(raw):
     """본문을 [(문단 번호, 문장)]으로. 강조 표시는 그대로 둔다 (표시는 문장을 넘지 않는다 · tidy_marks)."""
     out = []
-    paras = [x for x in re.split(r"\n\s*\n", raw or "") if x.strip()]
+    paras = [split_head(x)[1] for x in re.split(r"\n\s*\n", raw or "") if x.strip()]
     for pi, para in enumerate(paras):
         out += [(pi, x.strip()) for x in re.split(r"(?<=[.?!])\s+", para.strip()) if x.strip()]
     return out
 
 
-def drop_sentences(sents, drop):
-    """drop(문장 번호 집합)을 뺀 본문. 비는 문단은 없앤다."""
-    paras = {}
+def _head_issue(x):
+    return x.startswith(("둘째 문단부터", "작은 제목", "같은 작은 제목"))
+
+
+def drop_bad_heads(raw):
+    """물음꼴 · 길이 · 숫자 규칙에 맞지 않거나 겹치는 작은 제목을 떼고, 하나라도 빠졌으면 모두 뗀다(제목 있는 문단 · 없는 문단이 섞이지 않게)."""
+    paras = [x for x in re.split(r"\n\s*\n", raw or "") if x.strip()]
+    hs = [split_head(p)[0] for p in paras]
+    ok = [bool(h) and len(h) <= HEAD_MAX and not re.search(r"\d", h) and ASK_END.search(h) and hs.count(h) == 1 for h in hs[1:]]
+    keep = bool(ok) and all(ok)
+    return "\n\n".join((f"## {hs[i]}\n" if keep and i else "") + split_head(p)[1] for i, p in enumerate(paras))
+
+
+def para_heads(raw):
+    """{문단 번호: 작은 제목} — split_body 와 같은 번호."""
+    paras = [x for x in re.split(r"\n\s*\n", raw or "") if x.strip()]
+    return {pi: h for pi, (h, _) in enumerate(map(split_head, paras)) if h}
+
+
+def drop_sentences(sents, drop, hd=None):
+    """drop(문장 번호 집합)을 뺀 본문. 비는 문단은 작은 제목과 함께 없앤다. hd = para_heads."""
+    paras, hd = {}, hd or {}
     for i, (pi, x) in enumerate(sents):
         if i not in drop:
             paras.setdefault(pi, []).append(x)
-    return "\n\n".join(" ".join(v) for _, v in sorted(paras.items()))
+    return "\n\n".join((f"## {hd[pi]}\n" if pi in hd else "") + " ".join(v) for pi, v in sorted(paras.items()))
 
 
 def fact_check(post, facts, agreed):
@@ -722,14 +844,23 @@ def top_sector(ev):
 
 
 def write_one(ev, today):
+    if ev.get("write_title"):                                 # 프롬프트 '사건:' 줄 · 대표 회사 고르기만 (사건 이름 자체는 열쇠라 그대로)
+        ev = dict(ev, title=ev["write_title"])
     facts, agreed, single, ok_set, bad_set, fact_text = materials(ev, today)
     date = f"{today.year}년 {today.month}월 {today.day}일"
     company = main_company(ev)
     company_line = (f"사건의 회사: {company} (재료에 '회사는'이라고만 적힌 곳도 이 회사입니다. 글에는 이 이름을 씁니다)\n"
                     if company else "")
+    hold, hold_day = is_hold(ev)
+    steps = ("위 재료에서 '(앞선 단계 · 지난 보도)' 줄은 이 일의 지난 단계입니다. 날짜 순서로 한두 문장에 묶어 쓰고, 그 줄의 숫자는 쓰지 않습니다.\n"
+             if prev_steps(ev) else "")
+    if hold:
+        steps += ("이 소식은 회사가 보도 · 풍문을 부인했거나 아직 정하지 않았다고 밝힌 일입니다. 확정된 일처럼 쓰지 않습니다."
+                  + (f" 재료에 다시 알릴 날({day_word(hold_day, today)})이 있으면 씁니다." if hold_day else "") + "\n")
     base = dict(title=ev["title"], cat=CAT_KO.get(ev.get("cat"), "그 밖"), date=date, day=today.day, company_line=company_line,
                 facts=facts, agreed=agreed, single=single, people=people_lines(ev, company),
-                min_chars=MIN_CHARS, max_chars=MAX_CHARS, title_max=TITLE_MAX, count_rule=number_style.RULE_KO[2:])
+                steps=steps, questions=questions.block(ev.get("map_line"), bool(prev_steps(ev)), hold, (ev.get("chain") or {}).get("stage", "")),
+                head_max=HEAD_MAX, max_chars=MAX_CHARS, title_max=TITLE_MAX, count_rule=number_style.RULE_KO[2:])
     post, issues, tries, used, named = None, [], 0, [], []
     for tries in range(1, WRITE_TRIES + 1):
         fix = FIX_BLOCK.format(issues="\n".join(f"- {i}" for i in issues), title=post["title"], body=post["body"]) if post else ""
@@ -744,11 +875,15 @@ def write_one(ev, today):
                 "slug": slugify(str(out.get("slug") or "")), "summary": fp(plain(str(out.get("summary") or ""))).strip(),
                 "banner": tidy_banner(out.get("banner"))}
         for k in ("title", "summary", "body"):                # 12-07: 남은 '회사 측'은 코드로 회사 이름으로
-            post[k], done = name_company(post[k], company)
+            post[k], done = name_company(digit_style(post[k]), company)
             named += [d for d in done if d not in named]
         issues = check(post, ev, ok_set, bad_set, fact_text, today)
         if not issues:
             break
+    if post and issues and all(_head_issue(x) for x in issues):   # 작은 제목만 걸리면 글을 버리지 않고 맞지 않는 제목만 뗀다 (12-19 라이트)
+        post = dict(post, body=drop_bad_heads(post["body"]))
+        issues = [x for x in check(post, ev, ok_set, bad_set, fact_text, today) if not _head_issue(x)]
+        named.append("작은 제목 뗌")
     fact = {"removed": [], "model": "", "summaryDropped": "", "numberStyle": [], "company": company, "named": named}
     if post and not issues and post.get("summary"):           # 요약은 고쳐 쓰지 않는다: 걸리면 비우고 블로그가 대체한다 (12절)
         why = summary_issue(post["summary"], ok_set, bad_set, fact_text, today, hidden_names(ev))
@@ -764,10 +899,9 @@ def write_one(ev, today):
                 issues = [f"사실 확인: 제목에 재료에 없는 내용이 있습니다 ({title_bad})"]
             elif bad:
                 fact["removed"] = [{"sentence": plain(sents[i][1]), "why": why} for i, why in bad]
-                post = dict(post, body=drop_sentences(sents, {i for i, _ in bad}))
-                n = len(plain(post["body"]).replace("\n", ""))
+                post = dict(post, body=drop_sentences(sents, {i for i, _ in bad}, para_heads(post["body"])))
                 issues = [f"사실 확인 뒤: {x}" for x in check(post, ev, ok_set, bad_set, fact_text, today)
-                          if not (x.startswith("본문이 ") and FACT_MIN_CHARS <= n <= MAX_CHARS)]   # 짧아진 것은 괜찮다
+                          if not x.startswith("둘째 문단부터")]  # 첫 문단이 지워져 제목 단 문단이 맨 앞이 된 것은 괜찮다
         except llm.LLMError as e:
             issues = [f"사실 확인을 못 했습니다 ({e})"]       # 확인 못 한 글은 블로그에 넘기지 않는다
     if post and not issues:                                   # 숫자 표기 (2026-12-05): 모든 검사가 끝난 뒤에 한글 수사를 바로잡는다
@@ -809,13 +943,22 @@ def prep(ev):
                 dropped += 1
                 continue
             keep.append(f)
+        gone = {threads.norm(f.get("subject")) for f in ev.get("facts", []) if f not in keep}
         rows = keep
     if not rows:
         return None, dropped
+    wt, tn = "", threads.norm(ev.get("title"))
+    if subj and dropped and main not in tn and (any(len(g) >= 2 and g in tn for g in gone) or "기타" in tn):
+        # 12-19: 대우건설 줄만 남았는데 사건 이름은 '마이크론 실적' — 떼어 낸 주체가 이름에 든 때만 (뉴욕증시 ↔ 다우지수는 그대로)
+        f0 = next(f for f in rows if _same_subj(threads.norm(f.get("subject")), main))
+        stock = {threads.norm(st.get("name")) for f in rows for st in f.get("stocks") or [] if st.get("code")}
+        if stock and not any(len(x) >= 2 and x in tn for x in stock):   # 종목 있는 일만 (미 상원 · 고용동향 · 금감원은 이름 그대로)
+            sj, ob = str(f0.get("subject") or "").strip(), str(f0.get("object") or "").strip()
+            wt = sj if not ob or threads.norm(ob) == threads.norm(sj) else f"{sj}, {ob}"
     one = {_num_key(n) for f in rows if f.get("oneGrade") for n in f.get("numbers") or []}
     numbers = [dict(n, agreed=True, oneGrade=True) if not n.get("agreed") and _num_key(n) in one else n
                for n in ev.get("numbers", [])]
-    return dict(ev, facts=rows, numbers=numbers), dropped
+    return dict(ev, facts=rows, numbers=numbers, **({"write_title": wt} if wt else {})), dropped
 
 
 def material(ev):

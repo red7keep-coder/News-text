@@ -3,7 +3,7 @@
 순서 세 단계 (방송 수집기 News-sub 와 같은 규칙 · 같은 줄 번호 — 줄 번호 · 프롬프트 · 검수는 62절 부록 그대로, 바꾸지 않는다)
   1. 파이썬: PRE 가운데 한 줄만 걸리면 AI 에 보내지 않고 그 줄(map_by '파이썬'). 둘 이상이면 AI 로.
      종목 이름을 가린 뒤 찾고, 낱말은 어절 첫머리에서만(WB).
-  2. AI: 40건씩, PROMPT 그대로 · temperature 0 · JSON. 같은 글(같은 사건)은 한 번만 보내고 결과를 나눠 쓴다.
+  2. AI: 40건씩, PROMPT 그대로(73절: [한국 사건 + 사실] 규칙 한 줄 더함, 사건은 사실 줄을 같이 줌) · temperature 0 · JSON. 같은 글(같은 사건)은 한 번만 보내고 결과를 나눠 쓴다.
      앞 회차에서 받은 답(material_map 컬렉션, CACHE_DAYS)은 다시 묻지 않는다.
   3. 파이썬 검수(check): 걸린 글만 한 번 더 — 글 뒤에 '(앞 답 고칠 것: <까닭>)'. 그래도 걸리면 map_line '' · map_by 'AI 실패'.
 공개 로그에는 건수 · 호출 수만 (글 · 답은 찍지 않는다).
@@ -131,6 +131,7 @@ PROMPT = """너는 주식 재료 분류기다. 아래 [글]마다 [줄 목록]�
 - 원자재 · 가상자산 시세(유가 · 금 · 구리 · 비트코인) = B3-1, 시장 금리 · 환율 = B2-4, 해외 증시 흐름 = N6. 이런 시세가 중심인 글은 C① 이 아니다 — C① 은 종목 · 지수의 주가 움직임만 적은 글.
 - 나라 전체 통계(물가 · 고용 · 성장률 · 소매판매 · 나라 전체 수출입) = B2-1. 한 업계의 통계(반도체 수출 · 자동차 생산 · 업계 출하) = B3-2b.
 - [한국 기사]의 "사건:" 이 제목과 다른 일이면 제목을 따른다.
+- [한국 사건 + 사실] 글은 사건 이름 아래에 확인된 사실 줄이 붙어 있다. 줄은 사실 줄이 말하는 일로 고른다. 사건 이름과 사실 줄이 서로 다른 일이면 사실 줄을 따른다(사건 이름은 틀릴 수 있다). 사실 줄끼리 서로 다른 두 일이면 "여럿".
 - 증권사 · 투자은행이 종목을 유망주로 선정 · 추천 · 최선호주로 꼽음 = C② (A18 수상이 아니다). 목표주가 = C③.
 - 소송 · 손해배상 청구를 당함 = A15-2. 판결 · 선고 = A15-1. 과징금 · 제재 = A15-3. 개인정보 유출 자체 = A14.
 - 공장 · 데이터센터의 건설 중단 · 가동 중단 = A14. A5 는 회사가 돈을 넣어 짓거나 늘리기로 한 결정만.
@@ -206,8 +207,8 @@ def pre_line(text, names):
 def check(ans, ids, texts):
     """AI 답 → ({글 번호: 답}, {글 번호: 까닭}). 걸린 글은 답에 넣지 않는다 (62절 검수)."""
     probs, out = {}, {}
-    rows = ans.get("r") if isinstance(ans, dict) else None
-    if not isinstance(rows, list):
+    rows = llm.json_rows(ans, "r")                  # {"r":[...]} · 맨 위 목록 꼴 둘 다 (3.1 lite 가 [...] 로 답함)
+    if rows is None:
         return {}, {i: "답 꼴이 {\"r\":[...]} 이 아니었다" for i in ids}
     seen = Counter(str(r.get("i")) for r in rows if isinstance(r, dict))
     for r in rows:
@@ -315,13 +316,24 @@ def unit_of_event(event):
     return "한국 사건|" + norm(event), "한국 사건", event
 
 
+def unit_of_event_facts(event, facts):
+    """73절: 사건 이름 + 블로그로 보내는 사실 줄로 줄을 고른다(시험: 줄 맞음 32 → 46 / 50). 열쇠에 사실 줄을 넣어
+    사실이 바뀌면 다시 묻는다. facts: 사실 문장들."""
+    facts = [f for f in facts if f][:6]
+    if not facts:
+        return unit_of_event(event)
+    body = " / ".join(f"F{j}. {f[:200]}" for j, f in enumerate(facts, 1))
+    key = "한국 사건F|" + norm(event) + "|" + hashlib.sha1("|".join(facts).encode()).hexdigest()[:12]
+    return key, "한국 사건 + 사실", f"사건: {event} || 사실: {body}"
+
+
 def label(units, names, db=None, now=None):
     """units: {열쇠: (출처, 글)} → {열쇠: {map_line, map_who, map_cand, map_by}}. 실패해도 회차를 멈추지 않는다.
     names: 가릴 종목 이름들."""
     names = sorted({n for n in names if n and len(n) >= 2}, key=len, reverse=True)
     res, ask = {}, OrderedDict()
     for k, (src, text) in units.items():
-        line = pre_line(text, names)
+        line = pre_line(text.split(" || 사실:")[0], names)     # 73절: 파이썬 낱말은 사건 이름에만 (사실 줄 속 배경 낱말에 안 걸리게)
         if line:
             res[k] = {"map_line": line, "map_who": PRE_WHO.get(line, "회사"), "map_cand": [], "map_by": "파이썬"}
             stats["python"] += 1
