@@ -43,6 +43,7 @@ WRITE_MODELS = [m.strip() for m in (os.environ.get("GEMINI_WRITE_MODELS") or "ge
                 if m.strip()]
 CHECK_MODELS = [m.strip() for m in (os.environ.get("GEMINI_CHECK_MODELS") or "gemini-3.5-flash-lite,gemini-3.1-flash-lite").split(",")
                 if m.strip()]
+WRITE_MINUTES = int(os.environ.get("WRITE_MINUTES") or 40)   # 편수 상한 대신 시간으로만 멈춘다 (12-19)
 WRITE_GAP = 5              # 라이트 분당 15회 한도 (12-19: 고급 모델 분당 5회 때의 13초에서 줄임)
 WRITE_TRIES = 3            # 쓰기 + 고쳐 쓰기 2번
 DEDUP_HOURS = 48
@@ -1082,8 +1083,9 @@ def main():
                if os.environ.get("BLOG_PROJECT") else None)
     now = datetime.now(timezone.utc)
     run_id = os.environ.get("GITHUB_RUN_ID") or now.strftime("local-%Y%m%d%H%M%S")
-    n = int(os.environ.get("WRITE_MAX") or 5)            # 12-19 사용자: 하루 10편 = 회차마다 통과한 글 5편 (전에는 07:00 두 편 · 17:30 세 편)
-    n_try = n * 2                                          # 검사에서 떨어지면 다음 사건으로 채운다 — 후보는 두 배까지
+    n = int(os.environ.get("WRITE_MAX") or 0) or 10 ** 6   # 12-19 사용자: 편수 상한 없음 — 고르기 기준을 넘는 새 사건은 다 쓴다 (손으로 돌릴 때만 WRITE_MAX)
+    n_try = n
+    t_write = time.monotonic()
     if not llm.key():
         log("GEMINI_API_KEY가 없어 글을 쓰지 않습니다")
         return
@@ -1105,7 +1107,7 @@ def main():
     chosen = pick(events, recent, n_try, thread_posts, bool(es.get("threadFailed")), tally)
     log(f"⑤ 고르기: 사건 {len(events)}개 중 독립 출처 두 곳 이상 {sum(1 for e in events if not e.get('single'))}개 · "
         f"1급 한 곳 {sum(1 for e in events if e.get('single') and any(f.get('eligible') for f in e.get('facts', [])))}개, "
-        f"이미 쓴 사건 빼고 후보 {len(chosen)}개 (통과 목표 {n}편, 떨어지면 다음 후보)")
+        f"이미 쓴 사건 빼고 {len(chosen)}편 쓰기 (편수 상한 없음, 글쓰기 {WRITE_MINUTES}분이 지나면 새 글은 시작하지 않음)")
     ts = es.get("threadStats") or {}
     log(f"   70절 R101: 1급 한 곳 사건 글 {tally['one']}편 · 같은 회차 합친 사건 {ts.get('merged', 0)}개 · "
         f"지난 글과 같은 thread 로 쓰는 글 {tally['continued']}편 · 새 사실 없어 안 쓴 사건 {tally['noNew']}개 · "
@@ -1114,7 +1116,9 @@ def main():
     today = now.astimezone(KST)
     stats = {"ok": 0, "failed": 0, "skipped": 0, "blog": 0}
     for i, ev in enumerate(chosen):
-        if stats["ok"] >= n:
+        if time.monotonic() - t_write > WRITE_MINUTES * 60:   # 작업 시간 제한(90분)에 끊기면 뒤 단계(블로그 사실 줄에 글 이어 붙이기)가 빠진다
+            stats["late"] = len(chosen) - i
+            log(f"⑥ 글쓰기 {WRITE_MINUTES}분이 지나 남은 {stats['late']}편은 쓰지 않음")
             break
         try:
             post, issues, tries, used, fact = write_one(ev, today)

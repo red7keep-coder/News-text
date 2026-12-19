@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       write_max:
-        description: "통과시킬 글 수 (비우면 5, 떨어지면 다음 후보로 채움)"
+        description: "쓸 글 수 (비우면 상한 없음 — 고르기 기준을 넘는 새 사건은 다 씀)"
         type: string
         default: ""
 
