@@ -66,6 +66,11 @@ VIA = [("AP", 901, re.compile(r"\(AP\)|Associated Press")),              # R79: 
        ("Bloomberg", 903, re.compile(r"\(Bloomberg\)|Bloomberg News"))]
 
 
+# 다시 싣는 곳이 아닌 곳은 본문 머리 기사 출처 표시만 본다 — 'according to the Associated Press' 같은 인용은 자기 취재다
+WIRE_DATELINE = [("AP", 901, re.compile(r"\(AP\)\s*[—–-]")), ("Reuters", 902, re.compile(r"\(Reuters\)\s*[—–-]")),
+                 ("Bloomberg", 903, re.compile(r"\(Bloomberg\)\s*[—–-]"))]
+
+
 def coll(name):
     return f"{name}_us" if US else name
 OUTLOOK_EXTRA = 10         # 시장 전망 기사를 본문 받기에 따로 더 넣을 수 (MAX_FETCH와 따로, 25절 Q25)
@@ -1110,10 +1115,14 @@ def tag_sources(chosen, texts, grades, onames, same=None):
         return
     for c in chosen:
         g, name, src = grades.get(c["no"], "") or "news", onames.get(c["no"], ""), c["no"]
+        head = (texts.get(c["id"]) or "")[:800]
         if g == RELAY:
-            head = (texts.get(c["id"]) or "")[:800]
             hit = next(((v, n) for v, n, rx in VIA if rx.search(head)), None)
             g, name, src = ("news", hit[0], hit[1]) if hit else ("opinion", name, src)
+        else:                                     # 12-19: 어느 곳이든 통신사 기사를 그대로 실었으면(본문 머리 '(AP)' 꼴) 그 통신사 한 출처로
+            hit = next(((v, n) for v, n, rx in WIRE_DATELINE if rx.search(head)), None)    # (Independent · Al Jazeera 가 AP · 로이터를 다시 실음)
+            if hit:
+                g, name, src = "news", hit[0], hit[1]
         c.update(grade=g, oname=name, srcNo=src)
 
 
