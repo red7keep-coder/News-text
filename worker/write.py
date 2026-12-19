@@ -34,6 +34,7 @@ import links
 import llm
 import names
 import number_style
+import questions
 import threads
 
 KST = timezone(timedelta(hours=9))
@@ -70,7 +71,8 @@ CAT_KO = {
     "MARKET_STRUCTURE": "수급 · 시장", "FX_GLOBAL": "환율 · 해외", "CRYPTO": "암호화폐", "REAL_ESTATE": "부동산", "OTHER": "그 밖",
 }
 
-WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니다. 아래 '재료'만 보고 사건 하나를 설명하는 글을 새로 쓰세요.
+WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니다. 아래 '재료'만 보고, 이 소식을 본 독자가 묻는 질문에 답하는 짧은 글을 쓰세요.
+기사를 다시 쓰는 것이 아니라, 아래 '독자의 질문'에 순서대로 답하는 요약입니다.
 재료는 여러 언론사 기사에서 뽑은 사실입니다. 기사 원문은 없으며, 재료에 없는 내용을 더하면 안 됩니다.
 
 사건: {title}
@@ -79,6 +81,9 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
 
 재료 (사실, 괄호는 그 사실을 쓴 독립 출처 수):
 {facts}
+{steps}
+독자의 질문 (이 순서로 답합니다. 재료에 답이 없는 질문은 건너뛰고, '알려지지 않았다'처럼 빈 답을 쓰지 않습니다):
+{questions}
 
 재료에 나오는 사람 (어떻게 쓸지, 아래 '사람' 규칙에 따라 정해 둠):
 {people}
@@ -90,6 +95,9 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
 {single}
 
 규칙:
+- 짜임: 첫 문단 첫 문장이 1번 질문의 답(무슨 일인가)입니다. 그다음 문단부터 질문 순서대로 답하되, 한 문단에 질문 하나 또는 둘.
+  질문 문장을 글에 그대로 옮기지 않습니다(소제목 · 물음표 없이 답만 씁니다).
+  재료 가운데 어느 질문의 답도 아닌 사실은 꼭 필요한 것만 짧게 쓰거나 뺍니다.
 - 분량: 본문 {min_chars} ~ {max_chars}자. 문단 2 ~ 5개, 문단 사이는 빈 줄.
   재료가 적으면 짧게 씁니다. 분량을 채우려고 같은 사실을 다른 말로 되풀이하지 않습니다. 한 사실은 글 전체에서 한 번만 씁니다.
 - 문체: 본문은 합니다체(-했습니다 · -입니다)로 끝냅니다. 모든 문장이 '니다.'로 끝나야 합니다.
@@ -404,8 +412,27 @@ def materials(ev, today=None):
     ok_set = set().union(*[_digits(n["value"]) for n in agreed]) if agreed else set()
     bad_set = (set().union(*[_digits(n["value"]) for n in single]) if single else set()) - ok_set
     fact_text = " ".join(seen) + " " + " ".join(f.get("when") or "" for f in ev.get("facts", []))
-    return ("\n".join(facts), "\n".join(map(line, agreed)) or "- 없음", "\n".join(map(line, single)) or "- 없음",
+    steps = step_lines(ev, today)
+    fact_text += " " + " ".join(x["date"] for x in prev_steps(ev))
+    return ("\n".join(facts + steps), "\n".join(map(line, agreed)) or "- 없음", "\n".join(map(line, single)) or "- 없음",
             ok_set, bad_set, fact_text)
+
+
+def prev_steps(ev):
+    """74절 사슬의 앞선 단계(이번 일보다 앞 날짜 · 오래된 것부터). 사슬이 없거나 처음 단계면 []."""
+    ch = ev.get("chain") or {}
+    return [x for x in ch.get("prev") or [] if x.get("date") and x.get("event")]
+
+
+def step_lines(ev, today=None):
+    """재료 끝에 붙는 앞선 단계 줄 — 사실 확인(⑦-2)도 이 줄을 재료로 본다. 숫자는 '쓸 수 있는 숫자'에 없으므로 검사가 막는다."""
+    return [f"- (앞선 단계 · 지난 보도) {day_word(x['date'], today)} {x['event']}" for x in prev_steps(ev)]
+
+
+def is_hold(ev):
+    """73절 방향 유보 = 부인 · 미확정 해명. (유보인가, 다시 알릴 날)"""
+    hs = [d for d in ev.get("map_dirs") or [] if d.get("dir") == "유보"]
+    return bool(hs), next((d.get("hold_until") for d in hs if d.get("hold_until")), "")
 
 
 # 사람 이름 규칙은 names.py (사실 줄과 함께 씀, 사용자 11-25)
@@ -727,8 +754,15 @@ def write_one(ev, today):
     company = main_company(ev)
     company_line = (f"사건의 회사: {company} (재료에 '회사는'이라고만 적힌 곳도 이 회사입니다. 글에는 이 이름을 씁니다)\n"
                     if company else "")
+    hold, hold_day = is_hold(ev)
+    steps = ("위 재료에서 '(앞선 단계 · 지난 보도)' 줄은 이 일의 지난 단계입니다. 날짜 순서로 한두 문장에 묶어 쓰고, 그 줄의 숫자는 쓰지 않습니다.\n"
+             if prev_steps(ev) else "")
+    if hold:
+        steps += ("이 소식은 회사가 보도 · 풍문을 부인했거나 아직 정하지 않았다고 밝힌 일입니다. 확정된 일처럼 쓰지 않습니다."
+                  + (f" 재료에 다시 알릴 날({day_word(hold_day, today)})이 있으면 씁니다." if hold_day else "") + "\n")
     base = dict(title=ev["title"], cat=CAT_KO.get(ev.get("cat"), "그 밖"), date=date, day=today.day, company_line=company_line,
                 facts=facts, agreed=agreed, single=single, people=people_lines(ev, company),
+                steps=steps, questions=questions.block(ev.get("map_line"), bool(prev_steps(ev)), hold),
                 min_chars=MIN_CHARS, max_chars=MAX_CHARS, title_max=TITLE_MAX, count_rule=number_style.RULE_KO[2:])
     post, issues, tries, used, named = None, [], 0, [], []
     for tries in range(1, WRITE_TRIES + 1):

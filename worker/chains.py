@@ -368,6 +368,7 @@ def link(rows, events_facts, open_, now_iso, seen=None):
             if ch.get("closed") or ORDER[stage] <= ORDER[ch["stage"]]:
                 ch["last_seen"] = now_iso                 # 같은 단계 · 앞 단계의 다시 실림: 줄 없음
                 stats["repeat"] += 1
+                _mark(row, ch, True, stage)
                 continue
             hit = [ch]
         else:
@@ -376,6 +377,7 @@ def link(rows, events_facts, open_, now_iso, seen=None):
             if again:                                     # 같은 단계 · 거의 같은 사건 이름 = 다시 실림
                 again[0]["last_seen"] = now_iso
                 stats["repeat"] += 1
+                _mark(row, again[0], True, stage)
                 continue
             if stage in (PUSH, START):
                 exact = [ch for ch in live if key and ch.get("key") == key and stage in ch.get("stages", [])]
@@ -384,6 +386,7 @@ def link(rows, events_facts, open_, now_iso, seen=None):
                     exact[0]["last_seen"] = now_iso
                     exact[0].setdefault("threads", []).append(thread)
                     stats["repeat"] += 1
+                    _mark(row, exact[0], True, stage)
                     continue
                 if stage == START and len(push) == 1:     # 추진 → 시작
                     hit = push
@@ -402,7 +405,9 @@ def link(rows, events_facts, open_, now_iso, seen=None):
             line = dict(base, chain=c, cid=ch["cid"], link="이음", prev=ch.get("last_thread", ""), gap=_gap(ch["last_date"], date))
             ch.update(chain=c, stage=stage, last_date=date, last_seen=now_iso, last_thread=thread,
                       next_by=base["next_by"] or ch.get("next_by", ""))
+            _mark(row, ch, False)                         # 앞 단계 이력은 이번 단계를 더하기 전에
             ch.setdefault("stages", []).append(stage)
+            _step(ch, date, stage, base["event"])
             ch["events"] = (ch.get("events") or [])[-2:] + [base["event"]]
             if thread and thread not in ch.get("threads", []):
                 ch.setdefault("threads", []).append(thread)
@@ -420,11 +425,29 @@ def link(rows, events_facts, open_, now_iso, seen=None):
             open_[cid] = {"cid": cid, "chain": c, "code": code, "key": key, "start": date, "last_date": date, "last_seen": now_iso,
                           "stage": stage, "stages": [stage], "events": [base["event"]], "threads": [thread] if thread else [], "last_thread": thread,
                           "next_by": base["next_by"]}
+            _mark(row, open_[cid], False)
+            _step(open_[cid], date, stage, base["event"])
             if stage in (END, BREAK):
                 open_[cid]["closed"] = now_iso
             stats[lk] += 1
         out.append(line)
     return out
+
+
+STEPS_MAX = 12            # 사슬마다 단계 이력(날짜 · 단계 · 사건 이름) — write.py 가 '앞선 단계'로 글에 씀
+
+
+def _step(ch, date, stage, event):
+    ch["steps"] = (ch.get("steps") or [])[-(STEPS_MAX - 1):] + [{"date": date, "stage": stage, "event": event}]
+
+
+def _mark(row, ch, repeat, stage=""):
+    """사건 줄에 사슬 표시(row['_chain']) — 글쓰기용. prev = 이번 단계 앞의 이력(다시 실림이고 마지막 단계가 같은 단계면 이번 일 자신이라 뺌)."""
+    steps = list(ch.get("steps") or [])
+    if repeat and steps and steps[-1].get("stage") == stage:
+        steps = steps[:-1]
+    row["_chain"] = {"cid": ch["cid"], "chain": ch["chain"], "stage": ch.get("stage", ""), "repeat": repeat,
+                     "start": ch.get("start", ""), "prev": steps[-5:]}
 
 
 def prune(open_, now, seen=None):

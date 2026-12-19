@@ -870,6 +870,19 @@ def map_unit(row):
     return material_map.unit_of_event_facts(row["event"], [f["what"] for f in row["facts"]])
 
 
+def judge_events(events, emap, dmap):
+    """사건마다 재료 줄 · 대상별 방향을 붙인다(write.py 질문표용 — e['map_line'] · e['map_dirs']). 붙인 사건 수."""
+    n = 0
+    for e in events:
+        if not e["facts"]:
+            continue
+        r = blog_event(e, "", emap, dmap)
+        if r.get("map_line"):
+            e["map_line"], e["map_dirs"] = r["map_line"], r.get("map_dirs", [])
+            n += 1
+    return n
+
+
 def blog_event(ev, post="", mmap=None, dmap=None):
     ev = dict(ev, facts=[_ko_fact(f) for f in ev["facts"]])
     rows = {}
@@ -943,10 +956,14 @@ def write_open_chains(blog_db, run_id, ov, now, today):
 def write_chains(db, blog_db, run_id, events, emap, dmap, now, stats):
     """74절 R107 · R108: 사건 줄 → 사슬 줄(블로그 chains/{실행 번호}-1, 덧붙이기만) · 열린 사슬(collector chains/{cid})."""
     t0 = tok_snap()
-    rows = [dict(r, _src=e["facts"]) for e, r in ((e, blog_event(e, "", emap, dmap)) for e in events if e["facts"]) if r["facts"]]
+    pairs = [(e, dict(r, _src=e["facts"])) for e, r in ((e, blog_event(e, "", emap, dmap)) for e in events if e["facts"]) if r["facts"]]
+    rows = [r for _, r in pairs]
     facts = [f for e in events for f in e["facts"]]
     open_, seen = chains_mod.load(db)
     out = chains_mod.link(rows, facts, open_, now.isoformat(), seen)
+    for e, r in pairs:                                    # 글쓰기(write.py)용: 사건에 사슬 표시 — eventsets 를 다시 쓸 때 같이 감
+        if r.get("_chain"):
+            e["chain"] = r["_chain"]
     removed = chains_mod.prune(open_, now, seen)
     chains_mod.save(db, open_, removed, seen)
     if out:
@@ -1900,6 +1917,12 @@ def main():
                         write_chains(db, blog_db, run_id, events, emap, dmap, now, stats)
                     except Exception as e:
                         log(f"   사슬을 못 붙임 ({type(e).__name__})")
+                    try:                                  # 글쓰기(write.py)가 질문표 · 앞선 단계를 쓰게 사건 목록에 판정을 붙여 다시 씀
+                        n_ = judge_events(events, emap, dmap)
+                        db.collection(coll("eventsets")).document(str(run_id)).update({"events": events})
+                        log(f"   사건 목록에 재료 줄 · 사슬 붙임: 사건 {n_}개 · 사슬 {sum(1 for e in events if e.get('chain'))}개")
+                    except Exception as e:
+                        log(f"   사건 목록에 판정을 못 붙임 ({type(e).__name__})")
                 stats["blogFacts"] = n
                 log(f"   블로그 사건별 사실: 사건 {n}개(글 이어 붙임 {len(links)}개) → 문서 {parts}개, 오래된 문서 {prune_headlines(blog_db, now, 'facts')}개 지움")
                 b = write_facts.last
