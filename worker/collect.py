@@ -787,11 +787,10 @@ def _num_conflict(g):
     for x in g:
         for n in x.get("numbers") or []:
             k = (re.sub(r"\s", "", n.get("name") or ""), n.get("kind", ""))
-            v = num_key(n)
-            for art, v2 in seen.get(k, []):
-                if art != x.get("article") and v2 != v:
-                    return True
-            seen.setdefault(k, []).append((x.get("article"), v))
+            for art, n2 in seen.get(k, []):
+                if art != x.get("article") and num_key(n2) != num_key(n) and not number_style.round_same(n, n2):
+                    return True                          # 12-20: '636억1천만' · '636억1300만'처럼 반올림 차이는 엇갈림이 아님
+            seen.setdefault(k, []).append((x.get("article"), n))
     return False
 
 
@@ -1573,6 +1572,21 @@ def _ahead(when, published):
     return when > day[:len(when)]
 
 
+def round_agree(nums):
+    """12-20: 이름 · 종류가 같고 반올림 차이뿐인 두 값(636억1천만 · 636억1300만달러)은 덜 자세한 값에 자세한 값의 출처도 더한다.
+    두 출처가 모두 뒷받침하는 것은 덜 자세한 값이다 — 자세한 값은 제 출처만 그대로 둔다(글에 쓸 숫자는 덜 자세한 값)."""
+    ds = list(nums.values())
+    for a in ds:
+        for b in ds:
+            if a is b or re.sub(r"\s", "", a["name"] or "") != re.sub(r"\s", "", b["name"] or "") or a["kind"] != b["kind"]:
+                continue
+            if num_key(a) != num_key(b) and number_style.round_same(a, b):
+                va, vb = number_style.amount(a)[0], number_style.amount(b)[0]
+                if number_style._last_place(va) > number_style._last_place(vb):   # a 가 덜 자세함
+                    a["src"] |= b["src"]
+                    a["outlets"] |= b["outlets"]
+
+
 def build_events(arts, stats, same=None):
     """arts: [{id, no, url, title, publishedAt, facts}] → 사건 목록.
     확인 수(sourceCount)는 언론사 수가 아니라 독립 출처 수다 (source_ids). 숫자 일치도 독립 출처 두 곳 이상이어야 한다."""
@@ -1639,6 +1653,7 @@ def build_events(arts, stats, same=None):
                                         "outlets": set(), "src": set()})
                 d["outlets"].add(a["no"])
                 d["src"].add(src[a["id"]])
+        round_agree(nums)
         numbers = [dict({k: v for k, v in d.items() if k != "src"}, outlets=sorted(d["outlets"]),
                         sources=len(d["src"]), agreed=len(d["src"]) >= 2) for d in nums.values()]
         source_count = len(set(src.values()))

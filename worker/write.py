@@ -63,6 +63,7 @@ ASK_END = re.compile(r"(나|가|까|지|냐|니|요|은|는|언제|얼마|무엇
 BOLD_PARA, HL_PARA, MARK_LEN = 1, 2, (2, 25)
 BANNER_TITLES, BANNER_KEYS = 3, 3      # 배너 제목 후보 · 아래 요약 낱말 수 (R13 · R14)
 DAY_MAX = 2                                                # 같은 날짜는 본문에 두 번까지 (11-20)
+SUMMARY_SAME = 0.8               # 86절 R129: 요약 문장이 첫 문단 문장과 이만큼 겹치면 같은 문장 (요약 · 첫 문단은 본래 같은 일을 말하므로 되풀이보다 높게)
 REPEAT_SCORE = 0.6               # 두 문장의 낱말이 이만큼 겹치면 되풀이로 본다 (11-20 초안 두 편으로 맞춤)
 TITLE_MAX = 48
 SLUG_WORDS = (3, 6)
@@ -114,6 +115,8 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
   '이미 완료된 일입니다' · '확정된 사안입니다' 같은 선언 문장을 쓰지 않습니다.
   관계자의 다짐 · 포부 · 각오('성공적으로 완수하겠다' · '최선을 다하겠다' · '경험을 바탕으로')는 질문의 답이 아니므로 쓰지 않습니다.
   재료 가운데 어느 질문의 답도 아닌 사실은 꼭 필요한 것만 짧게 쓰거나 뺍니다.
+  첫 문단에 이미 쓴 사실(상대 · 금액 · 날짜 · 대상)은 뒤 문단에서 다시 쓰지 않습니다. 그 질문은 이미 답했으므로 작은 제목도 달지 않고 건너뜁니다.
+    예: 첫 문단 '삼성물산은 세노코에너지와 1조 원 규모 계약을 체결했습니다' 뒤에 '## 누구와 계약했나 / 계약 상대방은 세노코에너지입니다'를 쓰지 않습니다.
 - 분량: 본문(작은 제목 빼고) {max_chars}자 이내. 하한은 없습니다. 문단 사이는 빈 줄.
   재료가 적으면 짧게 씁니다. 답할 것이 첫 문단뿐이면 첫 문단만 씁니다. 분량을 채우려고 같은 사실을 다른 말로 되풀이하지 않습니다. 한 사실은 글 전체에서 한 번만 씁니다.
 - 문체: 본문은 합니다체(-했습니다 · -입니다)로 끝냅니다. 모든 문장이 '니다.'로 끝나야 합니다.
@@ -153,7 +156,9 @@ WRITE_PROMPT = """당신은 AlphaScope 블로그의 경제 뉴스 글을 씁니�
   재료에 이유가 없으면 ==…==는 쓰지 않습니다. 당신의 해석 · 전망에는 쓰지 않습니다.
   감싸는 말은 5 ~ 25자의 짧은 덩어리입니다. 문장 전체 · 사람 이름만 · 숫자 하나만은 감싸지 않고, 표시 안에 다른 표시를 넣지 않습니다.
   예: 올해 누적 수출액이 **1조 달러를 돌파**했습니다. 산업통상부는 ==반도체 수출 증가==가 바탕이 됐다고 밝혔습니다.
-- summary: 글 맨 앞에 놓을 요약 1 ~ 2문장(합니다체, 100자 안팎). 사건의 요지만 씁니다. 본문 첫 문장을 그대로 되풀이하지 않고, 재료에 있는 것만 씁니다.
+- summary: 글 맨 앞에 놓을 요약 1 ~ 2문장(합니다체, 100자 안팎). 사건의 요지만 씁니다. 재료에 있는 것만 씁니다.
+  재료에 없는 목적 · 효과 · 해석('…하기 위한' · '…가 가능해졌습니다' · '꾸준한' · '지배구조 개편')을 덧붙이지 않습니다.
+  요약과 본문 첫 문단은 같은 말을 하지 않습니다. 요약은 요지 한 줄, 첫 문단은 요약에 없는 세부(날짜 · 금액 · 상대 · 까닭)로 씁니다.
 - banner.titles: 그림 위 큰 제목 후보 2 ~ 3개, 좋은 것부터. 후보마다 ["첫 줄", "둘째 줄"] (첫 줄 = 무슨 일, 둘째 줄 = 결과).
   줄마다 띄어쓰기 빼고 한글 10자 이내. 글 제목을 짧게 줄인 말이고 새 주장을 넣지 않습니다. 숫자 · % · 금액 · 줄표를 쓰지 않습니다.
 - banner.keys: 그림 아래 한 줄 요약 낱말 2 ~ 3개. 띄어쓰기 빼고 합쳐 20자 이내, 숫자 없음.
@@ -183,6 +188,9 @@ FACT_PROMPT = """당신은 사실 확인 담당입니다. 아래 '글'의 제목
 글 (0번은 제목, 1번부터 본문 문장, '(요약)'이 붙은 줄은 글 맨 앞 요약):
 {sents}
 
+작은 제목 (독자가 묻는 질문, 괄호는 그 아래 문단의 문장 번호):
+{heads}
+
 판단 기준:
 - 근거 있음: 문장의 모든 내용(누가 · 무엇을 · 언제 · 숫자 · 방향 · 이유)이 재료의 사실 하나 이상에 들어 있다. 말을 바꿔 쓴 것은 괜찮다.
 - 근거 없음: 재료에 없는 내용(배경 설명 · 이유 · 해석 · 앞으로의 계획 · 다른 사람이나 기관 이름)이 하나라도 들어 있거나, 재료와 어긋난다(사람 · 기관 · 방향 · 숫자가 다름).
@@ -190,8 +198,13 @@ FACT_PROMPT = """당신은 사실 확인 담당입니다. 아래 '글'의 제목
 - 재료에 있는 내용을 일반적인 말로 묶은 것은 괜찮다. 예: 코스피 · 코스닥 → '국내 증시', 나스닥 · 다우 → '미국 증시', 'HLRE-5' → 'HLRE'.
 - 날짜 표기만 다른 것(19일 · 11월 19일 · 2026.11.19)은 같은 날짜로 본다.
 - 재료에 '아직 정해지지 않음'인 일을 정해진 일처럼 쓰면 근거 없음이다.
+- facts 에는 그 문장이 쓴 내용의 근거 사실 번호를 모두 적는다. 근거 없음이어도 근거가 있는 부분의 번호는 적는다.
 
-JSON만 답하세요: {{"items":[{{"n":번호,"ok":true 또는 false,"facts":[근거 사실 번호],"why":"근거 없음이면 재료에 없는 부분을 짧게"}}]}}
+작은 제목 판단 (작은 제목이 없으면 heads 는 빈 목록):
+- ok: 그 아래 문장이 작은 제목의 물음에 실제로 답한다. '얼마 · 규모 · 몇'을 물으면 숫자가 있고, '결과'를 물으면 일어난 결과가 있고, '언제'를 물으면 때가 있다.
+- false: 물음과 다른 말만 있거나, 이미 앞 문단 · 요약에서 한 말을 되풀이하기만 하거나, 답이 '알려지지 않았다'뿐이다.
+
+JSON만 답하세요: {{"items":[{{"n":번호,"ok":true 또는 false,"facts":[근거 사실 번호],"why":"근거 없음이면 재료에 없는 부분을 짧게"}}],"heads":[{{"h":"가","ok":true 또는 false,"why":"false 면 짧게"}}]}}
 """
 
 # 투자 권유 · 평가어 (사실 보도에 쓰이는 '순매수 · 순매도 · 매수세 · 매도세 · 매수 의견'은 뺀다)
@@ -209,6 +222,8 @@ NAME_NUM = re.compile(
     r"다우(?:존스)?\s?30|(?:S&P|스탠더드앤드푸어스|에스앤피)\s?500|나스닥\s?100|코스피\s?200|코스닥\s?150|KRX\s?300"
     r"|러셀\s?2000|닛케이\s?225|니케이\s?225|유로스톡스\s?50|CSI\s?300|FTSE\s?100|DAX\s?40|CAC\s?40"
     r"|[A-Za-z][A-Za-z&]*-?\d+[A-Za-z]*")     # G20 · H200 · GPT-5 · S25: 로마자에 붙은 모델 · 제품 이름
+AMOUNT_AFTER = re.compile(r"^\s*(원|억|조|만|천|배|달러|엔|위안|유로|%|퍼센트|포인트|bp|명|건|개)")   # 값 · 수를 세는 말 (이건 한 곳 숫자 판정 그대로)
+RANGE_TIME = re.compile(r"^\s*[~∼-]\s*\d+\s*(년|월|일|분기)")   # '1~10월'의 앞 숫자
 TIME_UNIT = re.compile(r"^\s*(년|월|일|분기|시|분|차|번째|개월|주|회|호)")
 # 수를 세는 말 (2026-12-05 숫자 표기: '세 번' → '3번'). 재료에 같은 숫자가 있으면 재료에 있는 횟수 · 개수로 본다
 COUNT_UNIT = re.compile(r"^\s*(번|곳|개|가지|명|건|차례|배|종목|편|단계|거래일|위)")   # 위: 순위 (12-19 미국 '세계 3위 부자')
@@ -468,6 +483,44 @@ def _digits(text):
     return {_num(n) for n in NUM.findall(text or "")}
 
 
+KO_AMT, KO_BIG, ko_value = number_style.KO_AMT, number_style.KO_BIG, number_style.ko_value   # 12-20: 값으로 견주기 (collect 와 같이 씀)
+
+
+def _amt_key(v):
+    """값 → 집합에 넣을 열쇠 '=1877000000000'."""
+    return "=" + (str(int(v)) if v == v.to_integral_value() else format(v.normalize(), "f"))
+
+
+def num_amounts(value, unit):
+    """숫자 칸(값, 단위) → 값 열쇠 집합. 단위 앞의 조 · 억 · 만(예: '억원')도 값에 넣는다."""
+    lead = re.match(r"\s*([조억만천백]+)", unit or "")
+    out = set()
+    for raw in {value or "", (value or "") + (lead.group(1) if lead else "")}:
+        v = ko_value(raw)
+        if v is not None:
+            out.add(_amt_key(v))
+    return out
+
+
+def ko_display(value, unit):
+    """한국 숫자 칸을 글 꼴로: ('1877000000000', '원') → ('1조 8,770억', '원'), ('10660', '억원') → ('1조 660억', '원').
+    1억 이상 정수만 바꾼다 (그 아래 · 소수 · 이미 '억'이 든 값은 그대로)."""
+    lead = re.match(r"\s*([조억만]+)", unit or "")
+    if not re.fullmatch(r"\d[\d,]*", (value or "").strip()):
+        return value, unit
+    v = ko_value(value + (lead.group(1) if lead else ""))
+    if v is None or v < 10 ** 8 or v != v.to_integral_value():
+        return value, unit
+    amt, parts = int(v), []
+    for name, m in KO_BIG:
+        q, amt = divmod(amt, m)
+        if q:
+            parts.append(f"{q:,}{name}")
+    if amt:
+        parts.append(f"{amt:,}")
+    return " ".join(parts), unit[lead.end():].strip() if lead else unit
+
+
 def shell_fact(f, ok_values):
     """'KT HCN의 자산총계 · 실적이 공개되었다'처럼 무엇이 나왔다는 말뿐이고, 알맹이인 숫자는 한 곳만 써서 글에 못 쓰는 사실.
     재료로 주면 숫자 없는 빈 문장이 된다 (11-20)."""
@@ -583,18 +636,32 @@ def materials(ev, today=None):
                                                                               ("자리", "venue")) if (q.get(f) or "").strip())
             extra.append(f"발언 : {who} \"{q['text']}\"")
         facts.append(f"- {w}" + (f" ({' · '.join(extra)})" if extra else ""))
-    nums = ev.get("numbers", [])
+    nums = [dict(n, value=str(n.get("value") or "")[:-len(n["unit"].strip())].strip())     # 12-20: 값 칸에 단위까지 든 것('1508건' + '건' → '1508건건')
+            if (n.get("unit") or "").strip() and str(n.get("value") or "").endswith(n["unit"].strip())
+            and str(n.get("value") or "")[:-len(n["unit"].strip())].strip() else n for n in ev.get("numbers", [])]
     if US:                                               # 63.6 billion USD → 636억 달러 (글 · 사실 문장과 같은 꼴로)
         nums = [dict(n, **dict(zip(("value", "unit"), ko_amount(n.get("value", ""), n.get("unit", ""))))) for n in nums]
+    else:                                                # 12-20: '1877000000000원' → '1조 8,770억원' (글에 그대로 실리지 않게)
+        nums = [dict(n, _raw=n.get("value", ""), _unit=n.get("unit", ""),
+                     **dict(zip(("value", "unit"), ko_display(n.get("value", ""), n.get("unit", ""))))) for n in nums]
     agreed = [n for n in nums if n.get("agreed")]
-    single = [n for n in nums if not n.get("agreed")]
+    shown = {(n.get("name"), n["value"], n.get("unit")) for n in agreed}
+    single = [n for n in nums if not n.get("agreed") and (n.get("name"), n["value"], n.get("unit")) not in shown]   # 12-20: 줄기로 모으며 같은 줄이 두 목록에
     line = lambda n: f"- {n['name']} : {n['value']}{n['unit']}" + (" (1급 한 곳)" if n.get("oneGrade") else
                                                                      f" ({n.get('sources', len(n.get('outlets', [])))}곳)" if n.get("agreed") else "")
-    ok_set = set().union(*[_digits(n["value"]) for n in agreed]) if agreed else set()
-    bad_set = (set().union(*[_digits(n["value"]) for n in single]) if single else set()) - ok_set
+    keys = lambda n: (_digits(n["value"]) | _digits(n.get("_raw")) | num_amounts(n["value"], n["unit"])
+                      | num_amounts(n.get("_raw", ""), n.get("_unit", "")))
+    ok_set = set().union(*map(keys, agreed)) if agreed else set()
+    bad_set = (set().union(*map(keys, single)) if single else set()) - ok_set
     fact_text = " ".join(seen) + " " + " ".join(f.get("when") or "" for f in ev.get("facts", []))
-    steps = step_lines(ev, today)
+    steps = step_lines(ev, today) + history_lines(ev, today)
     fact_text += " " + " ".join(x["date"] for x in prev_steps(ev))
+    for h in ev.get("history") or []:                    # 지난 흐름: 문장 · 날짜는 재료, 그 회차에 맞춘 숫자는 쓸 수 있는 숫자
+        fact_text += f" {h['what']} {h['date']}"
+        for n in h["numbers"]:
+            k = _digits(str(n.get("value") or "")) | num_amounts(str(n.get("value") or ""), n.get("unit") or "")
+            ok_set |= k
+            bad_set -= k
     return ("\n".join(facts + steps), "\n".join(map(line, agreed)) or "- 없음", "\n".join(map(line, single)) or "- 없음",
             ok_set, bad_set, fact_text)
 
@@ -608,6 +675,12 @@ def prev_steps(ev):
 def step_lines(ev, today=None):
     """재료 끝에 붙는 앞선 단계 줄 — 사실 확인(⑦-2)도 이 줄을 재료로 본다. 숫자는 '쓸 수 있는 숫자'에 없으므로 검사가 막는다."""
     return [f"- (앞선 단계 · 지난 보도) {day_word(x['date'], today)} {x['event']}" for x in prev_steps(ev)]
+
+
+def history_lines(ev, today=None):
+    """'지난 흐름' 줄 — 앞 글에 이미 쓴 사실은 (앞 글에 씀)을 단다."""
+    return [f"- (지난 흐름 · {day_word(h['date'], today)}) {number_style.fix(h['what'])[0]}" + (" (앞 글에 씀)" if h.get("post") else "")
+            for h in ev.get("history") or []]
 
 
 def is_hold(ev):
@@ -664,11 +737,30 @@ def main_company(ev):
     text = " ".join(f"{f.get('what') or ''} {f.get('who') or ''}" for f in facts)
     title = ev.get("title") or ""
     stock_n = Counter(n for f in facts for n in {(st.get("name") or "").strip() for st in f.get("stocks") or []} if n)
-    cands = sorted(names.org_names(facts), key=lambda c: (-(c in title), -stock_n[c], -text.count(c)))
+    cands = sorted(names.org_names(facts), key=lambda c: (-(c in title), -stock_n[c], -text.count(c),
+                                                         title.find(c) if c in title else 999, c))   # 12-20: 같은 점수면 이름 앞쪽 (집합 순서로 흔들림)
     for c in cands:
         if len(c) >= 2 and (c in title or stock_n[c] * 2 > len(facts)):
             return c
-    return ""
+    return title_company(ev)
+
+
+NOT_COMPANY = re.compile(r"(?:정부|[가-힣]부|청|처|위원회|당|의회|법원|대통령|장관|총재|실장|의장|위원장|CEO|회장|대표|총리)$")
+
+
+def title_company(ev):
+    """12-20: 종목 · 소속 칸이 비어 회사를 못 고른 사건(매일유업 · G마켓 · 볼보 …). 사건 이름 쉼표 앞이
+    사실 절반 넘게의 주체(subject · who)와 같고, 사람 · 정부 기관이 아니면 그 이름. 확실하지 않으면 ''."""
+    title = ev.get("title") or ""
+    head = title.split(",")[0].strip() if "," in title else ""
+    facts = ev.get("facts", [])
+    if len(head) < 2 or not facts or NOT_COMPANY.search(head) or re.search(names.FAMOUS_NAME, head):
+        return ""
+    if head in {p["name"] for p in names.people(facts)}:
+        return ""
+    key = threads.norm(head)
+    same = sum(1 for f in facts if key in {threads.norm(f.get("subject")), threads.norm(f.get("who"))})
+    return head if same * 2 > len(facts) else ""
 
 
 def name_company(text, company):
@@ -760,18 +852,38 @@ def foreign_issues(text, where, ev):
     return []
 
 
+def _in_fact(num, after, fact_text):
+    """숫자가 사실 문장에 붙은 꼴 그대로 있나('2공장' · '3G 특허' · '100% 자회사'). 값 · 수를 세는 말이 붙은 것은 KO_AMT 쪽에서 아님."""
+    tok = num + re.match(r"[^\s.,]{0,2}", after).group()
+    return len(tok) > len(num) and tok in fact_text and not (AMOUNT_AFTER.match(after) and not after.startswith("%"))
+
+
 def num_issues(text, where, ok_set, bad_set, fact_text):
     """재료에 없는 숫자 · 한 곳만 쓴 숫자."""
     issues = []
     text = DATE.sub(" ", text)                         # 2026.11.19 같은 날짜 표기는 숫자 검사에서 뺀다
     text = NAME_NUM.sub(" ", text)                     # 지수 · 제품 이름 속 숫자도 뺀다
+    for m in KO_AMT.finditer(text):                    # 12-20: '1조 8,770억' · '126,200'처럼 값이 재료 숫자와 같으면 통과
+        v = ko_value(m.group())
+        if (v is None or TIME_UNIT.match(text[m.end():m.end() + 4]) or RANGE_TIME.match(text[m.end():m.end() + 8])
+                or _in_fact(m.group().strip(), text[m.end():m.end() + 4], fact_text)):
+            continue                                   # 12-20: '2분기' · '16일' · '1~10월'은 값이 아니라 때 — 아래 때 검사로
+        key = _amt_key(v)
+        if key in bad_set and key not in ok_set:
+            ctx = text[max(0, m.start() - 8):m.end() + 8].strip()
+            issues.append(f"{where}의 숫자 '{m.group().strip()}'('…{ctx}…')는 한 곳만 쓴 숫자입니다. 빼세요")
+        elif key not in ok_set:
+            continue
+        text = text[:m.start()] + " " * (m.end() - m.start()) + text[m.end():]
     for m in NUM.finditer(text):
         v = _num(m.group())
         if v in ok_set:
             continue
         after = text[m.end():m.end() + 4]
-        if (TIME_UNIT.match(after) or COUNT_UNIT.match(after)) and v in _digits(fact_text):
-            continue                                   # 재료에 있는 날짜 · 분기 · 횟수 · 개수
+        if (TIME_UNIT.match(after) or COUNT_UNIT.match(after) or RANGE_TIME.match(text[m.end():m.end() + 8])) and v in _digits(fact_text):
+            continue                                   # 재료에 있는 날짜 · 분기 · 횟수 · 개수 · 기간('1~10월')
+        if _in_fact(m.group(), after, fact_text) and (v not in bad_set or not AMOUNT_AFTER.match(after)):
+            continue                                   # 12-20: 사실 문장에 붙은 꼴 그대로('100% 자회사' · '3G 특허') — 한 곳 숫자는 아님
         ctx = text[max(0, m.start() - 8):m.end() + 8].strip()   # 고쳐 쓸 때 어느 자리인지 알게 (11-22)
         if v in bad_set:
             issues.append(f"{where}의 숫자 '{m.group()}'('…{ctx}…')는 한 곳만 쓴 숫자입니다. 빼세요")
@@ -795,6 +907,30 @@ def summary_issue(summary, ok_set, bad_set, fact_text, today, names=None):
     if ADVICE.search(summary) or OPINION.search(summary):
         bad.append("투자 권유 · 평가 말")
     return bad[0] if bad else ""
+
+
+def summary_repeat(summary, body):
+    """86절 R129: 본문 첫 문단의 한 문장과 같은 말인 요약 문장을 뗀 요약 (다 같으면 '' — 블로그가 첫 문장을 올린다)."""
+    paras = [x for x in re.split(r"\n\s*\n", body or "") if x.strip()]
+    first = [_words(plain(x)) for x in sent_split(split_head(paras[0])[1])] if paras else []
+    keep = []
+    for x in sent_split(summary):
+        w = _words(plain(x))
+        if not (len(w) >= 3 and any(len(k) >= 3 and len(w & k) / min(len(w), len(k)) >= SUMMARY_SAME for k in first)):
+            keep.append(x)
+    return " ".join(keep)
+
+
+def lift_first(body):
+    """본문 첫 문장을 떼어 (요약으로 쓸 문장, 남은 본문). 떼면 본문이 비는 글은 None."""
+    paras = [x for x in re.split(r"\n\s*\n", body or "") if x.strip()]
+    if not paras:
+        return None
+    h, text = split_head(paras[0])
+    first = sent_split(text)
+    rest = [(f"## {h}\n" if h else "") + " ".join(first[1:])] if len(first) > 1 else []
+    rest += paras[1:]
+    return (plain(first[0]), "\n\n".join(rest)) if first and rest else None
 
 
 def check(post, ev, ok_set, bad_set, fact_text, today=None):
@@ -823,6 +959,8 @@ def check(post, ev, ok_set, bad_set, fact_text, today=None):
             issues.append(f"작은 제목 '{h}'에 숫자를 쓰지 마세요")
         elif not ASK_END.search(h):
             issues.append(f"작은 제목 '{h}'를 독자가 묻는 물음꼴로 바꾸세요 (예: '언제까지 짓나' · '얼마짜리인가' · '무엇이 달라지나')")
+        if company_issues(h, ""):                             # 86절 R134 (12-20): 작은 제목의 '어떤 회사가'도 이름 없는 회사
+            issues.append(f"작은 제목 '{h}'에 어느 회사인지 이름 없이 '회사'를 썼습니다. 회사 이름을 쓰거나 그 말을 빼세요")
     if len(set(hs)) < len(hs):
         issues.append("같은 작은 제목을 두 번 썼습니다")
     hs = " ".join(hs)
@@ -888,11 +1026,36 @@ def _head_issue(x):
     return x.startswith(("둘째 문단부터", "작은 제목", "같은 작은 제목"))
 
 
+def _repeat_issue(x):
+    return x.startswith("같은 사실을 되풀이한")
+
+
+def drop_repeats(raw):
+    """앞 문장과 같은 사실을 되풀이한 뒤 문장을 뗀다 (12-20: 라이트가 세 번 고쳐 써도 못 고친 글 23편).
+    고쳐 쓰지 않고 지우기만 한다. 문장이 다 빠진 문단은 작은 제목째 뺀다. → (본문, 뗀 문장 수)."""
+    paras = [x for x in re.split(r"\n\s*\n", raw or "") if x.strip()]
+    kept_words, out, n = [], [], 0
+    for p in paras:
+        h, text = split_head(p)
+        keep = []
+        for s in [x.strip() for x in re.split(r"(?<=[.?!])\s+", text) if x.strip()]:
+            w = _words(plain(s))
+            if len(w) >= 3 and any(len(k) >= 3 and len(w & k) / min(len(w), len(k)) >= REPEAT_SCORE for k in kept_words):
+                n += 1
+                continue
+            kept_words.append(w)
+            keep.append(s)
+        if keep:
+            out.append((f"## {h}\n" if h else "") + " ".join(keep))
+    return "\n\n".join(out), n
+
+
 def drop_bad_heads(raw):
     """물음꼴 · 길이 · 숫자 규칙에 맞지 않거나 겹치는 작은 제목을 떼고, 하나라도 빠졌으면 모두 뗀다(제목 있는 문단 · 없는 문단이 섞이지 않게)."""
     paras = [x for x in re.split(r"\n\s*\n", raw or "") if x.strip()]
     hs = [split_head(p)[0] for p in paras]
-    ok = [bool(h) and len(h) <= HEAD_MAX and not re.search(r"\d", h) and ASK_END.search(h) and hs.count(h) == 1 for h in hs[1:]]
+    ok = [bool(h) and len(h) <= HEAD_MAX and not re.search(r"\d", h) and ASK_END.search(h) and hs.count(h) == 1
+          and not company_issues(h, "") for h in hs[1:]]
     keep = bool(ok) and all(ok)
     return "\n\n".join((f"## {hs[i]}\n" if keep and i else "") + split_head(p)[1] for i, p in enumerate(paras))
 
@@ -912,32 +1075,102 @@ def drop_sentences(sents, drop, hd=None):
     return "\n\n".join((f"## {hd[pi]}\n" if pi in hd else "") + " ".join(v) for pi, v in sorted(paras.items()))
 
 
+def sent_split(text):
+    return [x.strip() for x in re.split(r"(?<=[.?!])\s+", text or "") if x.strip()]
+
+
+HEAD_MARKS = "가나다라마바사아자차카타파하"
+
+
 def fact_check(post, facts, agreed):
-    """⑦-2 사실 확인 (Flash Lite). → (문장 목록, 제목이 걸린 이유 또는 '', [(문장 번호, 이유)], 요약이 걸린 이유 또는 '')."""
+    """⑦-2 사실 확인 (Flash Lite) — 한 번 불러 문장 · 요약 문장 · 작은 제목을 함께 본다.
+    → dict(sents=[(문단, 문장)], title_bad='', bad=[(문장 번호, 이유)], sent_facts={문장 번호: {사실 번호}},
+           summary=[(요약 문장, ok, 이유, {사실 번호})], heads={문단 번호: (ok, 이유)})"""
     sents = split_body(post["body"])
+    hd = para_heads(post["body"])
     fact_lines = "\n".join(f"{i + 1}. {line[2:]}" for i, line in enumerate(facts.splitlines()))
     rows = [f"0. {post['title']}"] + [f"{i + 1}. {plain(x)}" for i, (_, x) in enumerate(sents)]
-    s_no = len(sents) + 1 if post.get("summary") else None
-    if s_no:
-        rows.append(f"{s_no}. (요약) {post['summary']}")
-    lines = "\n".join(rows)
-    out = llm.generate_json(FACT_PROMPT.format(facts=fact_lines, agreed=agreed, sents=lines),
+    s_sents = sent_split(post.get("summary"))             # 86절 R132: 요약도 문장마다 (해석 든 문장만 떼고 나머지는 살린다)
+    s_no = {len(sents) + 1 + k: k for k in range(len(s_sents))}
+    rows += [f"{n}. (요약) {s_sents[k]}" for n, k in s_no.items()]
+    mark = {}                                             # 작은 제목 → '가' · '나' … (86절 R130)
+    head_rows = []
+    for pi, h in sorted(hd.items()):
+        nos = [i + 1 for i, (p, _) in enumerate(sents) if p == pi]
+        if nos and len(mark) < len(HEAD_MARKS):
+            mark[HEAD_MARKS[len(mark)]] = pi
+            head_rows.append(f"{HEAD_MARKS[len(mark) - 1]}. {h} ({nos[0]}" + (f" ~ {nos[-1]})" if len(nos) > 1 else ")"))
+    out = llm.generate_json(FACT_PROMPT.format(facts=fact_lines, agreed=agreed, sents="\n".join(rows),
+                                               heads="\n".join(head_rows) or "(없음)"),
                             max_out=8192, models=CHECK_MODELS)
     items = out if isinstance(out, list) else out.get("items") if isinstance(out, dict) else None
     if not isinstance(items, list):
         raise llm.LLMError("사실 확인 답이 형식에 맞지 않음")
-    title_bad, bad, summary_bad = "", [], ""
+    res = {"sents": sents, "hd": hd, "title_bad": "", "bad": [], "sent_facts": {}, "summary": [], "heads": {}}
+    s_got = {}
     for it in items:
-        if not isinstance(it, dict) or it.get("ok") is not False or not isinstance(it.get("n"), int):
+        if not isinstance(it, dict) or not isinstance(it.get("n"), int):
             continue
+        n, bad = it["n"], it.get("ok") is False
         why = str(it.get("why") or "재료에 없음")[:120]
-        if it["n"] == 0:
-            title_bad = why
-        elif s_no and it["n"] == s_no:
-            summary_bad = why
-        elif 1 <= it["n"] <= len(sents):
-            bad.append((it["n"] - 1, why))
-    return sents, title_bad, bad, summary_bad
+        nums = {x for x in it.get("facts") or [] if isinstance(x, int)}
+        if n == 0:
+            res["title_bad"] = why if bad else res["title_bad"]
+        elif n in s_no:
+            s_got[s_no[n]] = (not bad, why if bad else "", nums)
+        elif 1 <= n <= len(sents):
+            res["sent_facts"][n - 1] = nums
+            if bad:
+                res["bad"].append((n - 1, why))
+    res["summary"] = [(x, *s_got.get(k, (True, "", set()))) for k, x in enumerate(s_sents)]
+    for h in (out.get("heads") if isinstance(out, dict) else None) or []:
+        if isinstance(h, dict) and str(h.get("h") or "").strip() in mark:
+            res["heads"][mark[str(h["h"]).strip()]] = (h.get("ok") is not False, str(h.get("why") or "")[:120])
+    return res
+
+
+NUM_ASK = re.compile(r"얼마|규모|몇|숫자")                 # 86절 R130: 숫자를 묻는 작은 제목
+
+
+def _num_tokens(text):
+    """날짜 · 때가 아닌 숫자 (콤마 뺀 꼴)."""
+    out, text = set(), plain(text)
+    for m in NUM.finditer(text):
+        if not TIME_UNIT.match(text[m.end():]) and not RANGE_TIME.match(text[m.end():]):
+            out.add(m.group().replace(",", ""))
+    return out
+
+
+def stale_paras(fc, drop, summary_facts, summary_text):
+    """86절 R129 · R130: 빼야 할 문단 {문단 번호: 이유} (첫 문단은 빼지 않는다).
+    R129 = 문단의 근거 사실 번호가 요약 · 앞 문단에서 이미 다 쓰였고 새 숫자(날짜 빼고)도 없음.
+    R130 = 작은 제목이 숫자를 묻는데 숫자가 없음, 또는 사실 확인이 '물음에 답하지 않음'으로 판정."""
+    paras = {}
+    for i, (pi, x) in enumerate(fc["sents"]):
+        if i not in drop:
+            paras.setdefault(pi, []).append(i)
+    hd = fc["hd"]
+    used, seen_nums, out = set(summary_facts), _num_tokens(summary_text), {}
+    for pi in sorted(paras):
+        idx = paras[pi]
+        text = " ".join(fc["sents"][i][1] for i in idx)
+        facts = [fc["sent_facts"].get(i) for i in idx]
+        nums = _num_tokens(text)
+        if pi != min(paras):                               # 맨 앞 문단은 '무슨 일인가' 자리라 남긴다 (첫 문단이 지워졌으면 그다음 문단)
+            h = hd.get(pi, "")
+            ok, why = fc["heads"].get(pi, (True, ""))
+            if all(facts) and set().union(*facts) <= used and not (nums - seen_nums):
+                out[pi] = "앞에서 쓴 사실뿐"
+            elif h and NUM_ASK.search(h) and not nums:
+                out[pi] = f"'{h}'에 숫자가 없음"
+            elif h and not ok:
+                out[pi] = f"'{h}'에 답하지 않음" + (f" ({why})" if why else "")
+            if pi in out:
+                continue
+        for f in facts:
+            used |= f or set()
+        seen_nums |= nums
+    return out
 
 
 def slugify(raw):
@@ -1005,12 +1238,16 @@ def write_one(ev, today):
     hold, hold_day = is_hold(ev)
     steps = ("위 재료에서 '(앞선 단계 · 지난 보도)' 줄은 이 일의 지난 단계입니다. 날짜 순서로 한두 문장에 묶어 쓰고, 그 줄의 숫자는 쓰지 않습니다.\n"
              if prev_steps(ev) else "")
+    if ev.get("history"):                                     # 86절 덧붙임 (12-20): 지난 흐름 문단
+        steps += ("위 재료에서 '(지난 흐름 · 날짜)' 줄은 이 일의 지난 사실입니다. 오늘 소식에 답한 뒤 마지막 문단 '## 그동안 어떻게 됐나'에서"
+                  " 날짜 순서로 날짜를 붙여 씁니다('지난 15일 …했습니다'). 첫 문단 · 요약 · 제목에는 쓰지 않습니다."
+                  " '(앞 글에 씀)'이 붙은 줄은 숫자 없이 한 문장으로만 짧게 씁니다.\n")
     if hold:
         steps += ("이 소식은 회사가 보도 · 풍문을 부인했거나 아직 정하지 않았다고 밝힌 일입니다. 확정된 일처럼 쓰지 않습니다."
                   + (f" 재료에 다시 알릴 날({day_word(hold_day, today)})이 있으면 씁니다." if hold_day else "") + "\n")
     base = dict(title=ev["title"], cat=CAT_KO.get(ev.get("cat"), "그 밖"), date=date, day=today.day, company_line=company_line,
                 facts=facts, agreed=agreed, single=single, people=people_lines(ev, company),
-                steps=steps, questions=questions.block(ev.get("map_line"), bool(prev_steps(ev)), hold, (ev.get("chain") or {}).get("stage", "")),
+                steps=steps, questions=questions.block(ev.get("map_line"), bool(prev_steps(ev) or ev.get("history")), hold, (ev.get("chain") or {}).get("stage", "")),
                 head_max=HEAD_MAX, max_chars=MAX_CHARS, title_max=TITLE_MAX, count_rule=number_style.RULE_KO[2:])
     post, issues, tries, used, named = None, [], 0, [], []
     for tries in range(1, WRITE_TRIES + 1):
@@ -1031,27 +1268,56 @@ def write_one(ev, today):
         issues = check(post, ev, ok_set, bad_set, fact_text, today)
         if not issues:
             break
+    if post and issues and all(_repeat_issue(x) or _head_issue(x) for x in issues) and any(map(_repeat_issue, issues)):
+        body, n_drop = drop_repeats(post["body"])            # 12-20: 되풀이만 남으면 뒤 문장을 뗀다 (고쳐 쓰지 않음)
+        post = dict(post, body=body)
+        issues = check(post, ev, ok_set, bad_set, fact_text, today)
+        named.append(f"되풀이 문장 {n_drop}개 뗌")
     if post and issues and all(_head_issue(x) for x in issues):   # 작은 제목만 걸리면 글을 버리지 않고 맞지 않는 제목만 뗀다 (12-19 라이트)
         post = dict(post, body=drop_bad_heads(post["body"]))
         issues = [x for x in check(post, ev, ok_set, bad_set, fact_text, today) if not _head_issue(x)]
         named.append("작은 제목 뗌")
-    fact = {"removed": [], "model": "", "summaryDropped": "", "numberStyle": [], "company": company, "named": named}
+    fact = {"removed": [], "model": "", "summaryDropped": "", "numberStyle": [], "company": company, "named": named,
+            "paraDropped": []}
     if post and not issues and post.get("summary"):           # 요약은 고쳐 쓰지 않는다: 걸리면 비우고 블로그가 대체한다 (12절)
         why = summary_issue(post["summary"], ok_set, bad_set, fact_text, today, hidden_names(ev))
         if why:
             fact["summaryDropped"], post = why, dict(post, summary="")
-    if post and not issues:                                   # ⑦-2 사실 확인: 다시 쓰지 않고 근거 없는 문장만 지운다
+    if post and not issues and post.get("summary"):           # 86절 R129: 본문 첫 문단과 같은 말인 요약 문장은 뗀다
+        kept = summary_repeat(post["summary"], post["body"])
+        lifted = lift_first(post["body"]) if not kept else None
+        if lifted:                                            # 다 같은 말이면 본문 첫 문장을 요약으로 올린다 (블로그 12절 대체와 같은 결과, 요약은 안 빔)
+            fact["named"].append("요약 = 본문 첫 문장")
+            post = dict(post, summary=lifted[0], body=lifted[1])
+        elif kept and kept != post["summary"]:
+            post = dict(post, summary=kept)
+    if post and not issues:                                   # ⑦-2 사실 확인: 다시 쓰지 않고 근거 없는 문장 · 문단만 지운다
         try:
-            sents, title_bad, bad, summary_bad = fact_check(post, facts, agreed)
+            fc = fact_check(post, facts, agreed)
             fact["model"] = llm.stats.get("lastModel") or ""
-            if summary_bad and not title_bad:
-                fact["summaryDropped"], post = f"사실 확인: {summary_bad}", dict(post, summary="")
-            if title_bad:
-                issues = [f"사실 확인: 제목에 재료에 없는 내용이 있습니다 ({title_bad})"]
-            elif bad:
-                fact["removed"] = [{"sentence": plain(sents[i][1]), "why": why} for i, why in bad]
-                post = dict(post, body=drop_sentences(sents, {i for i, _ in bad}, para_heads(post["body"])))
-                issues = [f"사실 확인 뒤: {x}" for x in check(post, ev, ok_set, bad_set, fact_text, today)
+            s_keep = [x for x, ok, _, _ in fc["summary"] if ok]   # 86절 R132: 근거 없는 요약 문장만 뗀다
+            s_bad = [why for _, ok, why, _ in fc["summary"] if not ok]
+            if s_bad and not fc["title_bad"]:
+                fact["summaryDropped"] = f"사실 확인: {s_bad[0]}" + ("" if not s_keep else " (그 문장만 뗌)")
+                post = dict(post, summary=" ".join(s_keep))
+            s_facts = set().union(*[f for x, ok, _, f in fc["summary"] if ok]) if s_keep else set()
+            drop = {i for i, _ in fc["bad"]}
+            stale = stale_paras(fc, drop, s_facts, post.get("summary") or "")
+            if fc["title_bad"]:
+                issues = [f"사실 확인: 제목에 재료에 없는 내용이 있습니다 ({fc['title_bad']})"]
+            elif drop or stale:
+                sents = fc["sents"]
+                fact["removed"] = [{"sentence": plain(sents[i][1]), "why": why} for i, why in fc["bad"]]
+                fact["paraDropped"] = [{"head": fc["hd"].get(pi, ""), "why": why,
+                                        "text": plain(" ".join(x for k, (p, x) in enumerate(sents) if p == pi and k not in drop))}
+                                       for pi, why in sorted(stale.items())]
+                drop |= {i for i, (pi, _) in enumerate(sents) if pi in stale}
+                post = dict(post, body=drop_sentences(sents, drop, fc["hd"]))
+                after = check(post, ev, ok_set, bad_set, fact_text, today)
+                if after and all(_head_issue(x) for x in after):   # 86절 R134: 지우고 나서 맨 앞에 남은 작은 제목('어떤 회사가 …')은 뗀다
+                    post = dict(post, body=drop_bad_heads(post["body"]))
+                    after = [x for x in check(post, ev, ok_set, bad_set, fact_text, today) if not _head_issue(x)]
+                issues = [f"사실 확인 뒤: {x}" for x in after
                           if not x.startswith("둘째 문단부터")]  # 첫 문단이 지워져 제목 단 문단이 맨 앞이 된 것은 괜찮다
         except llm.LLMError as e:
             issues = [f"사실 확인을 못 했습니다 ({e})"]       # 확인 못 한 글은 블로그에 넘기지 않는다
@@ -1087,7 +1353,8 @@ def prep(ev):
     subj = Counter(threads.norm(f.get("subject")) for f in rows if len(threads.norm(f.get("subject"))) >= 2)
     dropped = 0
     if subj:
-        main = subj.most_common(1)[0][0]
+        tn0 = threads.norm(ev.get("title"))
+        main = max(subj, key=lambda k: (subj[k], k in tn0))   # 12-20: 줄 수가 같으면 사건 이름에 든 주체 ('정상회담' 말고 삼성전자)
         objs = {threads.norm(f.get("object")) for f in rows
                 if _same_subj(threads.norm(f.get("subject")), main) and len(threads.norm(f.get("object"))) >= 2}
         keep = []
@@ -1154,6 +1421,201 @@ def thread_fits(th, ev):
     return code in {s.get("code") for f in ev.get("facts", []) for s in f.get("stocks") or []}
 
 
+def _near_now(f, now_rows):
+    """지난 회차 사실 줄 f 가 이번 회차 사실 줄과 같은 일인가: 주체가 같고, 대상이 겹치거나 숫자가 같다.
+    thread 는 회차마다 이어 붙어 7일이면 다른 일까지 번진다 — 이번 사건에서 멀어진 줄은 글 재료로 안 쓴다."""
+    sj, ob = threads.norm(f.get("subject")), threads.norm(f.get("object"))
+    nk = {_num_key(n) for n in f.get("numbers") or []}
+    for g in now_rows:
+        gs, go = threads.norm(g.get("subject")), threads.norm(g.get("object"))
+        if len(sj) < 2 or len(gs) < 2 or not _same_subj(sj, gs):
+            continue
+        if (len(ob) >= 2 and len(go) >= 2 and threads._obj_rel({ob}, {go}) != "none") or (nk & {_num_key(n) for n in g.get("numbers") or []}):
+            return True
+    return False
+
+
+def _same_fact(a, b):
+    """같은 사실을 다른 기사 · 회차가 다르게 쓴 두 줄인가: 주체 · 대상이 같고, 숫자가 같거나(숫자 있을 때) 문장이 많이 닮음."""
+    sa, sb = threads.norm(a.get("subject")), threads.norm(b.get("subject"))
+    if not ((sa and sa == sb) or (len(sa) >= 2 and len(sb) >= 2 and (sa.startswith(sb) or sb.startswith(sa)))):   # 마이크론 = 마이크론테크놀러지, 대동 ≠ 제주대동, 한 글자 '원'은 같을 때만
+        return False
+    oa, ob = threads.norm(a.get("object")), threads.norm(b.get("object"))
+    if len(oa) >= 2 and len(ob) >= 2 and threads._obj_rel({oa}, {ob}) != "same":
+        return False
+    na, nb = _fact_vals(a), _fact_vals(b)
+    if na and nb:
+        return na <= nb or nb <= na
+    return SequenceMatcher(None, threads.norm(a.get("what")), threads.norm(b.get("what"))).ratio() >= SAME_FACT_RATIO
+
+
+SAME_FACT_RATIO = 0.5
+
+
+def _fact_vals(f):
+    """사실 줄 숫자 → 값 열쇠 집합 ('19조9210억원' = '199210억원'). 읽지 못하는 꼴은 글자 그대로."""
+    out = set()
+    for n in f.get("numbers") or []:
+        a = number_style.amount(n)
+        out.add((str(a[0].normalize()), a[1]) if a else _num_key(n))
+    return out
+
+
+def _dedup_rows(rows):
+    """같은 사실 줄은 하나만 (eligible · 확인된 발언 · 숫자 많은 줄을 남긴다). 순서는 처음 나온 자리."""
+    out = []
+    for f in rows:
+        j = next((i for i, g in enumerate(out) if _same_fact(f, g)), None)
+        if j is None:
+            out.append(f)
+            continue
+        rank = lambda x: (bool(x.get("eligible")), bool((x.get("quote") or {}).get("verified")), len(x.get("numbers") or []),
+                          x.get("sources", 0))
+        if rank(f) > rank(out[j]):
+            out[j] = f
+    return out
+
+
+HIST_MAX = 3              # '지난 흐름' 줄은 가장 최근 것부터 이만큼
+
+
+def _codes(rows):
+    return {st.get("code") for f in rows for st in f.get("stocks") or [] if st.get("code")}
+
+
+def past_history(far, now_rows, olds):
+    """86절 덧붙임 (12-20 사용자: 하나의 사실을 연결된 과거 내용까지 같이): 이번 일에서 멀어 재료에서 뺀 지난 회차 줄 가운데
+    ① eligible ② 같은 회사(이번 사건 주된 주체와 주체가 같고, 둘 다 종목이 있으면 코드도 겹침) · 증권사 의견 아님 ③ 이번 사실과 같은 사실이 아님
+    인 줄을 날짜를 붙여 '지난 흐름'으로. 숫자는 그 회차에 두 곳 이상이 맞춘(agreed) 것만 쓸 수 있다. 오래된 것부터, 최근 HIST_MAX 줄."""
+    codes = _codes(now_rows)
+    subj = Counter(threads.norm(f.get("subject")) for f in now_rows if len(threads.norm(f.get("subject"))) >= 2)
+    main = subj.most_common(1)[0][0] if subj else ""
+    day_of = {}
+    agreed = set()
+    for e in olds:
+        for f in e.get("facts") or []:
+            day_of[id(f)] = f.get("when") or e.get("firstSeen") or ""
+        agreed |= {_num_key(n) for n in e.get("numbers") or [] if n.get("agreed")}
+    now_days = [f.get("when") for f in now_rows if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.get("when") or "")]
+    start = min(now_days) if now_days else "9999"
+    rows = []
+    for f in far:
+        if not f.get("eligible") or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day_of.get(id(f), "")):
+            continue
+        if day_of[id(f)] >= start:                        # 이번 일보다 앞 날짜만 (같은 날 같은 계약을 달리 쓴 줄은 지난 흐름이 아니다)
+            continue
+        fc = _codes([f])
+        sj = threads.norm(f.get("subject"))
+        if not (len(sj) >= 2 and main and (sj.startswith(main) or main.startswith(sj))):   # 주체가 이번 일의 회사 (마이크론 줄기에 붙은 삼성 텍사스 줄은 뺀다)
+            continue
+        if fc and codes and not fc & codes:
+            continue
+        if ADVICE.search(f.get("what") or "") or re.search(r"목표주가|투자의견", f.get("what") or ""):   # 증권사 의견은 지난 흐름이 아니다
+            continue
+        if any(_same_fact(f, g) for g in now_rows) or any(_same_fact(f, g["_f"]) for g in rows):
+            continue
+        rows.append({"date": day_of[id(f)], "what": (f.get("what") or "").strip(), "subject": f.get("subject") or "",
+                     "numbers": [n for n in f.get("numbers") or [] if _num_key(n) in agreed], "_f": f})
+    rows = sorted(rows, key=lambda r: r["date"])[-HIST_MAX:]
+    return [{k: v for k, v in r.items() if k != "_f"} for r in rows]
+
+
+def mark_posted(ev, thread_mats):
+    """지난 흐름 줄이 앞 글 재료에 이미 있으면 그 글 slug 를 단다 — 글에서는 풀어 쓰지 않고 블로그가 앞 글로 잇는다.
+    thread_mats: [(material 꼴 목록, slug)] 같은 thread 의 지난 글."""
+    if not ev.get("history"):
+        return ev
+    hist = []
+    for h in ev["history"]:
+        m = {"s": threads.norm(h["subject"]), "o": "", "n": sorted({_num_key(n) for n in h["numbers"]}),
+             "w": threads.norm(h["what"])[:80]}
+        slug = next((sl for mats, sl in thread_mats if sl and _covered(m, mats)), "")
+        hist.append(dict(h, post=slug))
+    return dict(ev, history=hist)
+
+
+def gather_threads(events, past_events, tally=None):
+    """86절 R127 · R128 (12-20): 글 재료를 회차가 아니라 줄기(thread)로 모은다.
+    - 이번 회차에서 같은 thread 로 갈린 사건(대동 회생 신청 · 차입금)은 한 사건으로 (R128).
+    - 지난 회차(past_events, 오래된 것부터) 같은 thread 사건의 사실 줄도 합친다 (R127) — 최근 회차에만 남은 얇은 사건으로 쓰지 않게.
+    사실 줄은 (기사, 문장)마다 하나만 두고 가장 최근 회차 것을 쓴다(뒤 회차일수록 실은 곳 · eligible 판정이 새롭다).
+    이름 · 분류 · 재료 줄 · 사슬은 이번 회차의 가장 큰 사건 것. 숫자는 값마다 합치고 곳 수는 가장 큰 값, 확인됨은 한 번이라도 확인된 것."""
+    tally = tally if tally is not None else Counter()
+    pool = {}
+    for e in past_events:
+        if e.get("thread") and e.get("facts"):
+            pool.setdefault(e["thread"], []).append(e)
+    cur = {}
+    for e in events:
+        if e.get("thread"):
+            cur.setdefault(e["thread"], []).append(e)
+    out, done = [], set()
+    for e in events:
+        th = e.get("thread")
+        if th and th in done:
+            continue
+        if th:
+            done.add(th)
+        mates, olds = cur.get(th, [e]) if th else [e], pool.get(th, []) if th else []
+        if len(mates) == 1 and not olds:
+            rows = _dedup_rows(e.get("facts") or [])
+            tally["sameFactRows"] += len(e.get("facts") or []) - len(rows)
+            out.append(dict(e, facts=rows))
+            continue
+        base = max(mates, key=lambda x: (x.get("sourceCount", 0), len(x.get("facts") or [])))
+        now_rows = [f for m in mates for f in m.get("facts") or []]
+        facts = {}
+        for x in olds + [m for m in mates if m is not base] + [base]:     # 뒤가 앞을 덮는다 (가장 최근 · 가장 큰 사건이 마지막)
+            for f in x.get("facts") or []:
+                facts[(f.get("article"), threads.norm(f.get("what")))] = f
+        now_keys = {(f.get("article"), threads.norm(f.get("what"))) for f in now_rows}
+        far = [k for k, f in facts.items() if k not in now_keys and not _near_now(f, now_rows)]
+        hist = past_history([facts[k] for k in far], now_rows, olds)   # 86절 덧붙임 (12-20 사용자): 멀어진 줄 중 같은 회사 일은 '지난 흐름'으로
+        for k in far:                                      # 마이크론 실적 thread 에 7일 동안 붙은 삼성 D램 점유율 · 테일러 공장 줄
+            del facts[k]
+        tally["gatheredFar"] += len(far)
+        rows = list(facts.values())
+        facts = _dedup_rows(rows)
+        tally["sameFactRows"] += len(rows) - len(facts)
+        nums = {}
+        kept = {_num_key(n) for f in facts for n in f.get("numbers") or []}
+        for x in olds + mates:
+            for n in x.get("numbers") or []:
+                if x in olds and _num_key(n) not in kept:   # 12-20: 지난 회차 숫자는 남긴 사실 줄에 든 것만 (마이크론 글 숫자 목록에 남의 4분기 예상치 100줄)
+                    continue
+                d = nums.get(_num_key(n))
+                if d is None:
+                    nums[_num_key(n)] = dict(n, outlets=sorted(set(n.get("outlets") or [])))
+                    continue
+                d["outlets"] = sorted(set(d["outlets"]) | set(n.get("outlets") or []))
+                d["sources"] = max(d.get("sources", 0), n.get("sources", 0))
+                d["agreed"] = bool(d.get("agreed") or n.get("agreed"))
+        srcs = list({s.get("url") or id(s): s for x in olds + mates for s in x.get("sources") or []}.values())
+        outlets = sorted({o for x in olds + mates for o in x.get("outlets") or []})
+        n_src = max(x.get("sourceCount", 0) for x in olds + mates)
+        numbers = list(nums.values())
+        merged = dict(base, facts=facts, numbers=numbers, sources=srcs, outlets=outlets, outletCount=len(outlets),
+                      sourceCount=n_src, single=n_src < 2, agreedNumbers=sum(1 for n in numbers if n.get("agreed")),
+                      **({"history": hist} if hist else {}),
+                      gathered={"events": len(mates), "past": len(olds), "facts": len(facts),
+                                "before": len(base.get("facts") or [])})
+        tally["gathered"] += 1
+        tally["gatheredSplit"] += len(mates) > 1
+        tally["gatheredPast"] += bool(olds)
+        tally["history"] += bool(hist)
+        tally["historyRows"] += len(hist)
+        out.append(merged)
+    return out
+
+
+MIN_FACTS = 3             # 86절 R131 (12-20 사용자: 사실 하나로 쓴 글은 읽기 피곤하다 · 오후: 한두 개면 홈 한 줄로, 3개부터 기사) — 서로 다른 사실 줄이 이만큼 있어야 글을 쓴다
+
+
+def fact_count(ev):
+    """글 재료로 들어갈 서로 다른 사실 줄 수 (materials 와 같은 거르기, 앞선 단계 줄은 빼고)."""
+    return sum(1 for x in materials(ev)[0].split("\n") if x.startswith("- ") and not x.startswith("- (앞선 단계"))
+
+
 def pick(events, recent, n, thread_posts=None, failed=False, tally=None, failed_posts=None):
     """⑤ 고르기 (70절 R99 · R100): 2곳 이상 사건 먼저, 그다음 1급 한 곳 사건(eligible 사실이 있는 것). 곳 수 많은 순.
     recent: [(참고 기사 주소 집합, thread)] 지난 DEDUP_HOURS 글 — 주소 절반 겹침 거르기는 thread 없는 글(첫 적용 전)과만,
@@ -1184,6 +1646,9 @@ def pick(events, recent, n, thread_posts=None, failed=False, tally=None, failed_
             tally["threadDropped"] += 1
         if th and th not in thread_posts and th in (failed_posts or {}) and not new_facts(p, failed_posts[th]):
             tally["failedBefore"] += 1                  # 12-20: 지난 회차에 검사 실패한 같은 재료 — 남은 글 회차가 되풀이하지 않게
+            continue
+        if fact_count(p) < MIN_FACTS:
+            tally["oneFact"] += 1                       # 86절 R131: 모아도 사실 하나뿐 = 글 말고 블로그 '오늘의 Newfact' 한 줄 (facts 에는 그대로 있음)
             continue
         if th and th in thread_posts:
             if not new_facts(p, thread_posts[th]):
@@ -1256,17 +1721,24 @@ def main():
         return
     es = sets[0].to_dict()
     since = now - timedelta(hours=DEDUP_HOURS)
-    recent, thread_posts, failed_posts = [], {}, {}
+    recent, thread_posts, failed_posts, thread_mats = [], {}, {}, {}
     for d in db.collection(coll("posts")).where(filter=FieldFilter("createdAt", ">=", now - timedelta(days=threads.DAYS))).stream():
         p = d.to_dict()
         if p.get("createdAt") and p["createdAt"] >= since:
             recent.append((set(p.get("eventKey", [])), p.get("thread") or ""))
         if p.get("thread") and p.get("status") == "초안":
             thread_posts.setdefault(p["thread"], []).extend(p.get("material") or [])
+            thread_mats.setdefault(p["thread"], []).append((p.get("material") or [], p.get("slug") or ""))
         elif p.get("thread") and p.get("createdAt") and p["createdAt"] >= since:    # 12-20: 검사 실패한 thread 도 새 사실이 없으면
             failed_posts.setdefault(p["thread"], []).extend(p.get("material") or [])   # 남은 글 회차가 다시 쓰지 않는다
     tally = Counter()
     events = es.get("events", [])
+    past_events = []                                       # 86절 R127: 지난 7일 사건 목록의 같은 thread 사실도 글 재료로
+    for d in (db.collection(coll("eventsets")).where(filter=FieldFilter("createdAt", ">=", now - timedelta(days=threads.DAYS)))
+              .order_by("createdAt").select(["events"]).stream()):
+        if d.id != sets[0].id:
+            past_events += [e for e in d.to_dict().get("events") or [] if e.get("thread")]
+    events = [mark_posted(e, thread_mats.get(e.get("thread"), [])) for e in gather_threads(events, past_events, tally)]
     chosen = pick(events, recent, n_try, thread_posts, bool(es.get("threadFailed")), tally, failed_posts)
     log(f"⑤ 고르기: 사건 {len(events)}개 중 독립 출처 두 곳 이상 {sum(1 for e in events if not e.get('single'))}개 · "
         f"1급 한 곳 {sum(1 for e in events if e.get('single') and any(f.get('eligible') for f in e.get('facts', [])))}개, "
@@ -1276,6 +1748,10 @@ def main():
         f"지난 글과 같은 thread 로 쓰는 글 {tally['continued']}편 · 새 사실 없어 안 쓴 사건 {tally['noNew']}개 · "
         f"주체가 달라 뺀 사실 줄 {tally['subjectDropped']}개(줄이 안 남은 사건 {tally['noRows']}개)"
         + (f" · thread 호출 실패로 건너뛴 1급 한 곳 사건 {tally['failedSkip']}개" if tally["failedSkip"] else ""))
+    log(f"   86절 R127 · R128: 줄기로 모은 사건 {tally['gathered']}개(이번 회차에서 갈린 것 {tally['gatheredSplit']} · "
+        f"지난 회차 사실을 더한 것 {tally['gatheredPast']}, 이번 일에서 멀어 뺀 지난 줄 {tally['gatheredFar']}), "
+        f"같은 사실이라 합친 줄 {tally['sameFactRows']}, 사건 {len(es.get('events', []))}개 → {len(events)}개 · "
+        f"지난 흐름을 붙인 사건 {tally['history']}개({tally['historyRows']}줄) · R131 사실이 {MIN_FACTS}개 미만이라 안 쓴 사건 {tally['oneFact']}개")
     today = now.astimezone(KST)
     day = now.astimezone(NY) if US else today             # 글 속 날짜의 기준 (블로그 date 칸은 한국 날짜 그대로)
     stats = {"ok": 0, "failed": 0, "skipped": 0, "blog": 0}
@@ -1299,7 +1775,7 @@ def main():
             "status": status, "title": post["title"] if post else "", "body": post["body"] if post else "",
             "slug": post.get("slug", "") if post else "", "factRemoved": fact["removed"], "factModel": fact["model"],
             "summary": post.get("summary", "") if post else "", "banner": post.get("banner", {}) if post else {},
-            "summaryDropped": fact["summaryDropped"], "version": BLOG_VERSION,
+            "summaryDropped": fact["summaryDropped"], "paraDropped": fact["paraDropped"], "version": BLOG_VERSION,
             "company": fact["company"], "companyNamed": fact["named"],
             "issues": issues, "tries": tries, "models": used,
             "eventTitle": ev["title"], "event": links.event_name(ev), "cat": ev.get("cat"), "direction": ev.get("direction"), "stage": ev.get("stage"),
@@ -1308,6 +1784,7 @@ def main():
             "sources": shown_sources(ev),
             "eventKey": event_key(ev), "edition": es.get("edition"), "run": str(run_id), "createdAt": now,
             "thread": ev.get("thread", ""), "firstSeen": ev.get("firstSeen", ""), "oneGrade": bool(ev.get("single")),
+            "history": ev.get("history") or [],         # 86절 덧붙임: 지난 흐름 줄 (date · what · numbers · post=앞 글 slug)
             "material": material(ev),                   # 71절 R100 ②: 다음 글이 새 사실이 있는지 견줄 재료 꼴 (비공개)
             **({"market": "us"} if US else {}),
         })
@@ -1317,7 +1794,9 @@ def main():
                 stats["blog"] += 1
             except Exception as e:                          # 블로그 저장소가 안 돼도 수집기 글은 남는다
                 log(f"   블로그 저장소에 못 씀 ({type(e).__name__})")
-        log(f"⑥ ⑦ {i + 1}편: {status} (시도 {tries}번, 걸린 것 {len(issues)}개, 사실 확인으로 지운 문장 {len(fact['removed'])}개)"
+        n_para = len(fact["paraDropped"])
+        log(f"⑥ ⑦ {i + 1}편: {status} (시도 {tries}번, 걸린 것 {len(issues)}개, 사실 확인으로 지운 문장 {len(fact['removed'])}개"
+            + (f" · 뺀 문단 {n_para}개" if n_para else "") + ")"
             + (f", 숫자 표기 {' · '.join(fact['numberStyle'])}" if fact["numberStyle"] else "")
             + (f", 회사 이름 넣음 {' · '.join(fact['named'])}" if fact["named"] else "")
             + ("" if fact["company"] else ", 사건의 회사 못 찾음"))
