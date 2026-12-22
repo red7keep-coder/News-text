@@ -1106,7 +1106,8 @@ def fact_check(post, facts, agreed):
     items = out if isinstance(out, list) else out.get("items") if isinstance(out, dict) else None
     if not isinstance(items, list):
         raise llm.LLMError("사실 확인 답이 형식에 맞지 않음")
-    res = {"sents": sents, "hd": hd, "title_bad": "", "bad": [], "sent_facts": {}, "summary": [], "heads": {}}
+    res = {"sents": sents, "hd": hd, "title_bad": "", "bad": [], "sent_facts": {}, "summary": [], "heads": {},
+           "fact_lines": [line[2:] for line in facts.splitlines()]}
     s_got = {}
     for it in items:
         if not isinstance(it, dict) or not isinstance(it.get("n"), int):
@@ -1141,9 +1142,20 @@ def _num_tokens(text):
     return out
 
 
+NEW_COVER = 10                   # 86절 R129 (12-22): 문단이 재료에서 새로 옮긴 두 글자 조각이 이만큼이고
+NEW_COVER_RATE = 0.4             # 문단이 재료에서 옮긴 조각의 이 비율을 넘으면 새 내용 (같은 사실 줄의 발언 · 뒷부분을 쓴 문단)
+
+
+def _bi(text):
+    t = re.sub(r"[^0-9A-Za-z가-힣]", "", plain(text or ""))
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
 def stale_paras(fc, drop, summary_facts, summary_text):
     """86절 R129 · R130: 빼야 할 문단 {문단 번호: 이유} (첫 문단은 빼지 않는다).
-    R129 = 문단의 근거 사실 번호가 요약 · 앞 문단에서 이미 다 쓰였고 새 숫자(날짜 빼고)도 없음.
+    R129 = 문단의 근거 사실 번호가 요약 · 앞 문단에서 이미 다 쓰였고 새 숫자(날짜 빼고)도 없고,
+           그 사실 줄에서 앞 글이 안 쓴 부분(발언 · 다른 절)을 새로 옮기지도 않음 (12-22 라이트 시험: 사실 번호만 보면
+           한 줄에 든 발언 · 요약이 스치듯 말한 사실의 자세한 문단이 빠졌다).
     R130 = 작은 제목이 숫자를 묻는데 숫자가 없음, 또는 사실 확인이 '물음에 답하지 않음'으로 판정."""
     paras = {}
     for i, (pi, x) in enumerate(fc["sents"]):
@@ -1151,6 +1163,7 @@ def stale_paras(fc, drop, summary_facts, summary_text):
             paras.setdefault(pi, []).append(i)
     hd = fc["hd"]
     used, seen_nums, out = set(summary_facts), _num_tokens(summary_text), {}
+    lines, seen_bi = fc.get("fact_lines") or [], _bi(summary_text)
     for pi in sorted(paras):
         idx = paras[pi]
         text = " ".join(fc["sents"][i][1] for i in idx)
@@ -1159,7 +1172,11 @@ def stale_paras(fc, drop, summary_facts, summary_text):
         if pi != min(paras):                               # 맨 앞 문단은 '무슨 일인가' 자리라 남긴다 (첫 문단이 지워졌으면 그다음 문단)
             h = hd.get(pi, "")
             ok, why = fc["heads"].get(pi, (True, ""))
-            if all(facts) and set().union(*facts) <= used and not (nums - seen_nums):
+            mat = set().union(*[_bi(lines[n - 1]) for f in facts for n in (f or ()) if 1 <= n <= len(lines)]) if lines else set()
+            cover = _bi(text) & mat
+            fresh = cover - seen_bi
+            new_part = len(fresh) >= NEW_COVER and len(fresh) / len(cover) >= NEW_COVER_RATE
+            if all(facts) and set().union(*facts) <= used and not (nums - seen_nums) and not new_part:
                 out[pi] = "앞에서 쓴 사실뿐"
             elif h and NUM_ASK.search(h) and not nums:
                 out[pi] = f"'{h}'에 숫자가 없음"
@@ -1170,6 +1187,7 @@ def stale_paras(fc, drop, summary_facts, summary_text):
         for f in facts:
             used |= f or set()
         seen_nums |= nums
+        seen_bi |= _bi(text)
     return out
 
 
@@ -1456,6 +1474,9 @@ def _fact_vals(f):
     """사실 줄 숫자 → 값 열쇠 집합 ('19조9210억원' = '199210억원'). 읽지 못하는 꼴은 글자 그대로."""
     out = set()
     for n in f.get("numbers") or []:
+        v, u = str(n.get("value") or ""), (n.get("unit") or "").strip()
+        if u and v.endswith(u) and v[:-len(u)].strip():      # 12-22: 값 칸에 단위까지 든 것 ('3조2169억원' + '원') — 같은 값인데 다른 열쇠가 됐다
+            n = dict(n, value=v[:-len(u)].strip())
         a = number_style.amount(n)
         out.add((str(a[0].normalize()), a[1]) if a else _num_key(n))
     return out
@@ -1611,9 +1632,39 @@ def gather_threads(events, past_events, tally=None):
 MIN_FACTS = 3             # 86절 R131 (12-20 사용자: 사실 하나로 쓴 글은 읽기 피곤하다 · 오후: 한두 개면 홈 한 줄로, 3개부터 기사) — 서로 다른 사실 줄이 이만큼 있어야 글을 쓴다
 
 
+COUNT_SAME_RATIO = 0.6
+
+
+def _same_count(a, b):
+    """R131 세기에서만 쓰는 느슨한 '같은 사실': 재료에서는 두 곳이 맞춘 줄로 따로 남지만(숫자 확인), 글에 쓸 말은 하나다.
+    _same_fact 이거나, 같은 숫자 값을 함께 갖고 주체나 대상이 같거나, 문장이 많이 닮음. (12-22 라이트 시험: 줄 수로 세니
+    '금감원 연체율 0.65%' 두 줄 · '원스토어 지분 100%' 세 줄이 사실 3개로 잡혀 한 문단짜리 글이 나왔다)"""
+    if _same_fact(a, b):
+        return True
+    sa, sb = threads.norm(a.get("subject")), threads.norm(b.get("subject"))
+    oa, ob = threads.norm(a.get("object")), threads.norm(b.get("object"))
+    subj_diff = len(sa) >= 2 and len(sb) >= 2 and not (sa.startswith(sb) or sb.startswith(sa))
+    wa, wb = threads.norm(a.get("what")), threads.norm(b.get("what"))
+    if not subj_diff and SequenceMatcher(None, wa, wb).ratio() >= COUNT_SAME_RATIO:   # 대동 ≠ 제주대동 (같은 신청을 따로 한 두 회사)
+        return True
+    if not (_fact_vals(a) & _fact_vals(b)):
+        return False
+    return bool((len(sa) >= 2 and len(sb) >= 2 and (sa.startswith(sb) or sb.startswith(sa)))
+                or (len(oa) >= 2 and len(ob) >= 2 and threads._obj_rel({oa}, {ob}) == "same"))
+
+
 def fact_count(ev):
-    """글 재료로 들어갈 서로 다른 사실 줄 수 (materials 와 같은 거르기, 앞선 단계 줄은 빼고)."""
-    return sum(1 for x in materials(ev)[0].split("\n") if x.startswith("- ") and not x.startswith("- (앞선 단계"))
+    """글에 쓸 서로 다른 사실 수 (materials 와 같은 거르기 뒤, 같은 사실을 달리 쓴 줄은 하나로 — _same_count)."""
+    ok_values = {n["value"] for n in ev.get("numbers", []) if n.get("agreed")}
+    seen, rows = [], []
+    for f in ev.get("facts", []):
+        w = number_style.fix((f.get("what") or "").strip())[0]
+        if not w or shell_fact(f, ok_values) or any(SequenceMatcher(None, w, x).ratio() > 0.8 for x in seen):
+            continue
+        seen.append(w)
+        if not any(_same_count(f, g) for g in rows):
+            rows.append(f)
+    return len(rows)
 
 
 def pick(events, recent, n, thread_posts=None, failed=False, tally=None, failed_posts=None):
