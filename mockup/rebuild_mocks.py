@@ -28,6 +28,8 @@ JOBS = [
     ("질문에 답하는 글", ["../News-text-doc/question-post/render.py", "--mock"]),
     # 미국 글 — 지난 미국 회차 사건으로 운영 write.py 미국 모드(라이트)가 쓴 글. 표본은 News-text-doc/us-post/mock
     ("미국 글", ["../News-text-doc/us-post/render.py", "--mock"]),
+    # 86절 고친 글 — 같은 사건을 지금 코드(main)와 고친 코드(write-fix-1220)로 써서 나란히. 표본은 News-text-doc/write-fix/mock
+    ("고친 글", ["../News-text-doc/write-fix/render.py", "--mock"]),
 ]
 
 
