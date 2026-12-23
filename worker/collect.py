@@ -1620,6 +1620,7 @@ def build_events(arts, stats, same=None):
             groups.append((fidx[fid][1]["what"][:120], fidx[fid][1]["cat"], [[fid]], False, 0))
     events = []
     stats["sameSplit"] = stats["sameSplitRows"] = 0
+    art_in = Counter(i for _, _, sf, _, _ in groups for i in {fidx[x][0]["id"] for g in sf for x in g})   # 기사 → 갈라져 든 사건 수
     for title, cat, same_facts, scheduled, surprise in groups:
         title = famous_plain(title)                          # 36절 R53: 사건 제목도 이름만
         ids = [x for g in same_facts for x in g]
@@ -1665,6 +1666,9 @@ def build_events(arts, stats, same=None):
         names = Counter(famous_plain(a["event"]) for a in art_list if a.get("event"))   # 36절 R53: 12-02 전 기사 이름도
         hay = title + " " + " ".join(fidx[x][1].get("what", "") for x in ids) + " " + " ".join(a.get("title", "") for a in art_list)
         fit = [n for n, _ in names.most_common() if US or subject_fits(hay, n)]   # 12-18: 주체가 이 사건 사실에 없는 이름은 안 씀
+        if fit and not US and all(art_in[a["id"]] >= 2 for a in art_list):   # 12-23: 여러 사건으로 갈라진 기사('… 外' 단신 모음)만으로
+            own = title + " " + " ".join(fidx[x][1].get("what", "") for x in ids)   # 된 사건은 기사 제목을 빼고 사실만으로 본다 —
+            fit = [n for n in fit if subject_fits(own, n)]                    # 딥노이드 사실에 'SK바이오팜 …' 이름이 붙던 것
         head = names.most_common(1)[0][0] if names else ""
         if head and not fit:
             stats["eventNameReplaced"] = stats.get("eventNameReplaced", 0) + 1

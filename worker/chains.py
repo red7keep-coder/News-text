@@ -147,6 +147,18 @@ def _cited(row):
 
 
 FUTURE_RX = re.compile(r"예정|계획|목표|방침|전망|앞두")      # 앞날 문장 ('종결할 예정' · '종결 예정일은', 12-19)
+
+
+def _later(f, row):
+    """사실의 때가 사건의 가장 이른 기사 게시일보다 뒤인가 — '내년 1월 5일 출시한다'처럼 현재형으로 쓴 앞날.
+    같은 날이면 아님('오늘 출시한다'는 일어난 일로 본다). 때가 날짜 꼴이 아니거나 게시일을 모르면 아님."""
+    when, day = f.get("when") or "", (row.get("first_at") or "")[:10]
+    return bool(day and re.fullmatch(r"\d{4}-\d{2}(-\d{2})?", when) and when > day[:len(when)])
+
+
+DECIDED = {"투자 결정"}                                  # '내년 3월 착공하기로 했다' — 때는 앞날이어도 결정은 지금 일어난 일
+
+
 NEG_RX = re.compile(r"(철회|무산|포기|백지화|취소|해지|해제|파기|폐쇄|중단|결렬|불허)\s?(을|를|는|은)?\s?(하지|되지|할\s?계획이?|할\s?생각이?|없이|은\s?없|는\s?없)\s?(않\S*|없\S*)?")
 
 
@@ -159,7 +171,8 @@ def code_stage(chain, row):
     cs = chain.split("|")
     hits = set()
     ntxt = NEG_RX.sub(" ", txt)                           # "철회하지 않고 원안대로 추진" 의 철회는 끊김이 아님
-    done_txt = " ".join(f.get("what", "") for f in facts if not FUTURE_RX.search(f.get("what", "")))   # '종결할 예정'은 끝이 아님 (12-19)
+    done_txt = " ".join(f.get("what", "") for f in facts                # '종결할 예정' · 때가 게시일 뒤인 '출시한다'는 끝이 아님
+                        if not (_later(f, row) or FUTURE_RX.search(f.get("what", ""))))
     for c in cs:
         for st, rx in STAGE_WORDS.get(c, {}).items():
             if rx.search(ntxt if st == BREAK else done_txt if st == END else txt):
@@ -182,9 +195,10 @@ def code_phase(chain, row):
     if not rxs:
         return ""
     facts, _ = _cited(row)
-    txt = NEG_RX.sub(" ", " ".join(f.get("what", "") for f in facts
-                                   if not FUTURE_RX.search(PLAN_DOC_RX.sub(" ", f.get("what", "")))))   # '시험계획서 승인'은 앞날이 아님
-    hits = [p for p, rx, _ in rxs if rx.search(txt)]
+    now = [f for f in facts if not FUTURE_RX.search(PLAN_DOC_RX.sub(" ", f.get("what", "")))]   # '시험계획서 승인'은 앞날이 아님
+    txt = NEG_RX.sub(" ", " ".join(f.get("what", "") for f in now if not _later(f, row)))
+    late = NEG_RX.sub(" ", " ".join(f.get("what", "") for f in now if _later(f, row)))   # 때가 게시일 뒤: 지금 내린 결정만 읽음
+    hits = [p for p, rx, _ in rxs if rx.search(txt) or p in DECIDED and rx.search(late)]
     if chain == "M1" and "시제품" in hits and "공개" in hits:   # '시제품을 공개' = 시제품 (제품 공개가 아님)
         hits.remove("공개")
     return hits[-1] if hits else ""
