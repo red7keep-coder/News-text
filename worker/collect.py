@@ -1587,6 +1587,31 @@ def round_agree(nums):
                     a["outlets"] |= b["outlets"]
 
 
+LUMP_TITLE = re.compile(r"소식\s*$|기타\s?사실|기타\s?소식")   # 모음 사건 제목 ('… 등 주요 IT 기업 소식' · '기타 사실 목록'). 시황 '동향' · '현황'은 아님
+LUMP_SUBJECTS = 3
+
+
+def split_lump(group, fidx, stats):
+    """12-23: 모델이 서로 다른 회사 소식을 한 사건으로 모은 것('… 外' 단신 모음 기사 · 답이 막힌 회차의 '기타 사실 목록')을
+    주체마다 한 사건으로 나눈다. 제목이 모음 꼴이고 주체가 셋 이상일 때만 — 그렇게 묶인 사건은 thread 열쇠에 여러 회사가
+    들어가, 다음 회차에 제대로 갈라져도 같은 thread 로 이어졌다(SK바이오팜 thread 에 딥노이드 허가). → 사건 묶음 목록."""
+    title, cat, same_facts, scheduled, surprise = group
+    if not LUMP_TITLE.search(title or ""):
+        return [group]
+    subj = lambda x: re.sub(r"[^0-9A-Za-z가-힣]", "", fidx[x][1].get("subject") or fidx[x][1].get("who") or "")[:12] or x
+    parts = {}
+    for g in same_facts:
+        for x in g:
+            parts.setdefault(subj(x), {}).setdefault(id(g), []).append(x)
+    if len(parts) < LUMP_SUBJECTS:
+        return [group]
+    stats["lumpSplit"] = stats.get("lumpSplit", 0) + 1
+    stats["lumpSplitEvents"] = stats.get("lumpSplitEvents", 0) + len(parts)
+    log(f"   모음 사건 나눔: '{(title or '')[:40]}' 사실 {sum(len(g) for g in same_facts)}개 → 주체마다 {len(parts)}개")
+    return [(fidx[next(iter(gs.values()))[0]][1]["what"][:120], fidx[next(iter(gs.values()))[0]][1]["cat"], list(gs.values()), False, 0)
+            for gs in parts.values()]
+
+
 def build_events(arts, stats, same=None):
     """arts: [{id, no, url, title, publishedAt, facts}] → 사건 목록.
     확인 수(sourceCount)는 언론사 수가 아니라 독립 출처 수다 (source_ids). 숫자 일치도 독립 출처 두 곳 이상이어야 한다."""
@@ -1618,6 +1643,7 @@ def build_events(arts, stats, same=None):
     for fid in fidx:                                         # 모델이 빠뜨린 사실은 혼자 한 사건
         if fid not in used:
             groups.append((fidx[fid][1]["what"][:120], fidx[fid][1]["cat"], [[fid]], False, 0))
+    groups = [p for g in groups for p in split_lump(g, fidx, stats)]   # 12-23: '주요 기업 소식' · '기타 사실 목록' 모음 사건 나누기
     events = []
     stats["sameSplit"] = stats["sameSplitRows"] = 0
     art_in = Counter(i for _, _, sf, _, _ in groups for i in {fidx[x][0]["id"] for g in sf for x in g})   # 기사 → 갈라져 든 사건 수

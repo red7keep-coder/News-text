@@ -645,8 +645,8 @@ def materials(ev, today=None):
         nums = [dict(n, _raw=n.get("value", ""), _unit=n.get("unit", ""),
                      **dict(zip(("value", "unit"), ko_display(n.get("value", ""), n.get("unit", ""))))) for n in nums]
     agreed = [n for n in nums if n.get("agreed")]
-    shown = {(n.get("name"), n["value"], n.get("unit")) for n in agreed}
-    single = [n for n in nums if not n.get("agreed") and (n.get("name"), n["value"], n.get("unit")) not in shown]   # 12-20: 줄기로 모으며 같은 줄이 두 목록에
+    shown = {(n["value"], n.get("unit")) for n in agreed}    # 12-23: 값으로 견줌 — 이름만 다른 같은 값('수신자금 목표' · '내년 발행어음 수신자금 목표' 2조원)이
+    single = [n for n in nums if not n.get("agreed") and (n["value"], n.get("unit")) not in shown]   # 두 목록에 실리면 모델이 그 숫자를 뺀다
     line = lambda n: f"- {n['name']} : {n['value']}{n['unit']}" + (" (1급 한 곳)" if n.get("oneGrade") else
                                                                      f" ({n.get('sources', len(n.get('outlets', [])))}곳)" if n.get("agreed") else "")
     keys = lambda n: (_digits(n["value"]) | _digits(n.get("_raw")) | num_amounts(n["value"], n["unit"])
@@ -1141,16 +1141,18 @@ def _num_tokens(text):
     return out
 
 
-def stale_paras(fc, drop, summary_facts, summary_text):
+def stale_paras(fc, drop):
     """86절 R129 · R130: 빼야 할 문단 {문단 번호: 이유} (첫 문단은 빼지 않는다).
-    R129 = 문단의 근거 사실 번호가 요약 · 앞 문단에서 이미 다 쓰였고 새 숫자(날짜 빼고)도 없음.
-    R130 = 작은 제목이 숫자를 묻는데 숫자가 없음, 또는 사실 확인이 '물음에 답하지 않음'으로 판정."""
+    R129 = 문단의 근거 사실 번호가 앞 문단에서 이미 다 쓰였고 새 숫자(날짜 빼고)도 없음. 요약은 '앞'으로 세지 않는다 —
+    요약은 한 줄 요지라 본문이 그 사실을 자세히 쓰는 것은 되풀이가 아니다(12-23: 19사건에서 그렇게 뺀 4문단이 다 새 내용).
+    R130 = 작은 제목이 숫자를 묻는데 숫자가 없음, 또는 사실 확인이 '물음에 답하지 않음'으로 판정 — 다만 앞 문단에 없는
+    사실 · 숫자가 든 문단은 남긴다(판정 까닭이 대부분 '요약 되풀이'였고, 합병 비율 · 약정 상대 같은 새 내용이 빠졌다)."""
     paras = {}
     for i, (pi, x) in enumerate(fc["sents"]):
         if i not in drop:
             paras.setdefault(pi, []).append(i)
     hd = fc["hd"]
-    used, seen_nums, out = set(summary_facts), _num_tokens(summary_text), {}
+    used, seen_nums, out = set(), set(), {}
     for pi in sorted(paras):
         idx = paras[pi]
         text = " ".join(fc["sents"][i][1] for i in idx)
@@ -1159,11 +1161,13 @@ def stale_paras(fc, drop, summary_facts, summary_text):
         if pi != min(paras):                               # 맨 앞 문단은 '무슨 일인가' 자리라 남긴다 (첫 문단이 지워졌으면 그다음 문단)
             h = hd.get(pi, "")
             ok, why = fc["heads"].get(pi, (True, ""))
-            if all(facts) and set().union(*facts) <= used and not (nums - seen_nums):
+            cited = set().union(*[f or set() for f in facts])
+            fresh = bool(cited - used or nums - seen_nums)   # 앞 문단에 없는 사실 · 숫자
+            if all(facts) and not fresh:
                 out[pi] = "앞에서 쓴 사실뿐"
             elif h and NUM_ASK.search(h) and not nums:
                 out[pi] = f"'{h}'에 숫자가 없음"
-            elif h and not ok:
+            elif h and not ok and not fresh:
                 out[pi] = f"'{h}'에 답하지 않음" + (f" ({why})" if why else "")
             if pi in out:
                 continue
@@ -1301,9 +1305,8 @@ def write_one(ev, today):
             if s_bad and not fc["title_bad"]:
                 fact["summaryDropped"] = f"사실 확인: {s_bad[0]}" + ("" if not s_keep else " (그 문장만 뗌)")
                 post = dict(post, summary=" ".join(s_keep))
-            s_facts = set().union(*[f for x, ok, _, f in fc["summary"] if ok]) if s_keep else set()
             drop = {i for i, _ in fc["bad"]}
-            stale = stale_paras(fc, drop, s_facts, post.get("summary") or "")
+            stale = stale_paras(fc, drop)
             if fc["title_bad"]:
                 issues = [f"사실 확인: 제목에 재료에 없는 내용이 있습니다 ({fc['title_bad']})"]
             elif drop or stale:
