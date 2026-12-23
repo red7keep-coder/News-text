@@ -4,9 +4,9 @@
 블로그 공시 사슬(AlphaScope experiments/chain_records.py)과 같은 번호 · 같은 원칙:
   - 사슬 번호 = 재료 줄로(74-1 표, CHAIN_OF_LINE). 표에 없는 줄 = 사슬 아님.
   - 단계 = 추진 · 시작 · 진행 · 끝 · 끊김. 코드가 사실 줄 낱말로 먼저 읽고(STAGE_WORDS), 못 읽은 것만 AI 에 작게 묻는다.
+    AI 가 실패하면 그 사건은 `못 이음`.
   - 세부 단계 `phase`(88절, K13 · M1 · K12 · M3 · K6) = 코드가 낱말로만 읽는다. 앞으로 갈 때만 새 줄(같은 단계 안 1상 → 2상,
     끝난 사슬의 준공 → 양산 · 허가 → 출시도). 뒤로 가거나 같으면 다시 실림. M1 공개 앞(개발 착수 · 시제품 · 시험) = 추진.
-    AI 가 실패하면 그 사건은 `못 이음`.
   - 잇기 = 같은 종목(code) · 같은 사슬 번호의 열린 사슬 가운데 ① 같은 thread(69절 — 7일 안의 같은 일) ② 열쇠(주체 · 대상)가 맞는 것.
     둘 이상이 남으면 `못 이음`, 앞 단계 없이 진행 · 끝 · 끊김이 오면 `기록 밖`. 잘못 잇는 것이 나뉘는 것보다 해롭다.
   - 같은 사슬 · 같은 단계의 다시 실림은 줄을 만들지 않고 last_seen 만 고친다(사건은 여러 회차에 다시 나온다).
@@ -484,11 +484,15 @@ def link(rows, events_facts, open_, now_iso, seen=None, pending=None):
         sig, esig = _sig(row, chain, sk), _esig(row, chain, sk)
         pkey = sig.rsplit("|", 1)[0]                      # 사건|사슬 — 단계를 못 읽은 줄과 다음에 읽은 줄을 맞대는 열쇠
         late = pending.get(pkey) if pending.get(pkey, {}).get("kind") == "ai" else None
-        if sig in seen or esig in seen:
+        owner = _owner(row, chain, open_) if stage else None
+        legacy = ph and (_sig(row, chain, stage or "") in seen or _esig(row, chain, stage or "") in seen) \
+            and not (owner and phase_ahead(chain, ph, owner.get("phase", "")))   # 배포 전 표시(세부 단계 없음)로 이미 본 사건
+        if sig in seen or esig in seen or legacy:
             stats["repeat"] += 1
-            ch = _owner(row, chain, open_) if stage else None
-            if ch:                                        # 12-19 확인: 다시 온 사건에도 사슬 표시 — 글은 최근 회차 사건 목록으로 쓴다
-                _mark(row, ch, True, stage)
+            if owner:                                     # 12-19 확인: 다시 온 사건에도 사슬 표시 — 글은 최근 회차 사건 목록으로 쓴다
+                if ph and not owner.get("phase") and chain in PHASES:
+                    owner["phase"] = ph                   # 88절: 배포 전 사슬에 세부 단계를 처음 적어 둠 (줄은 안 냄)
+                _mark(row, owner, True, stage)
             continue
         if by == "ai 실패" and late:                      # 이미 못 이음으로 보낸 사건 — 다음 회차에 다시 묻는다
             stats["repeat"] += 1
