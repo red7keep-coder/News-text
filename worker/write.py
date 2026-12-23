@@ -1247,7 +1247,8 @@ def write_one(ev, today):
                   + (f" 재료에 다시 알릴 날({day_word(hold_day, today)})이 있으면 씁니다." if hold_day else "") + "\n")
     base = dict(title=ev["title"], cat=CAT_KO.get(ev.get("cat"), "그 밖"), date=date, day=today.day, company_line=company_line,
                 facts=facts, agreed=agreed, single=single, people=people_lines(ev, company),
-                steps=steps, questions=questions.block(ev.get("map_line"), bool(prev_steps(ev) or ev.get("history")), hold, (ev.get("chain") or {}).get("stage", "")),
+                steps=steps, questions=questions.block(ev.get("map_line"), bool(prev_steps(ev) or ev.get("history")), hold, (ev.get("chain") or {}).get("stage", ""),
+                                      (ev.get("chain") or {}).get("chain", ""), (ev.get("chain") or {}).get("phase", "")),
                 head_max=HEAD_MAX, max_chars=MAX_CHARS, title_max=TITLE_MAX, count_rule=number_style.RULE_KO[2:])
     post, issues, tries, used, named = None, [], 0, [], []
     for tries in range(1, WRITE_TRIES + 1):
