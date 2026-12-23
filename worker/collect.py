@@ -828,8 +828,13 @@ def annotate_eligible(events):
         for g in rows.values():
             f = _rep_fact(g)
             r = kr_eligible(g, f, f.get("sources", 1))
+            q = f.get("quote") or {}
+            detail = (not r["eligible"] and not r["_conflict"] and ev.get("sourceCount", 0) >= 2   # 12-23: 사건을 두 곳 이상이 다뤘으면
+                      and not all(x.get("excl") for x in g)                                      # 한 곳만 전한 세부도 글 재료로 (write.EVENT_DETAIL).
+                      and not (f.get("stage") == "discussing" and f.get("numbers"))              # K2 [단독] · K3 검토 중 숫자 · K1 본문에 없는 발언 ·
+                      and not (q and not q.get("verified")))                                     # K4 값 엇갈림은 그대로 안 씀. 블로그 사실 줄(eligible)은 그대로
             for x in g:
-                x["eligible"], x["oneGrade"] = r["eligible"], r["_one"]
+                x["eligible"], x["oneGrade"], x["detail"] = r["eligible"], r["_one"], detail
 
 
 def merge_into(a, b, same):

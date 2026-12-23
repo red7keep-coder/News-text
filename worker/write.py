@@ -56,7 +56,8 @@ WRITE_TRIES = 3            # 쓰기 + 고쳐 쓰기 2번
 DEDUP_HOURS = 48
 BUSY_WAIT = 300            # Gemini 혼잡(503)이면 5분 쉬고
 BUSY_ROUNDS = 2            # 두 번까지 다시
-MAX_CHARS = 900                   # 하한은 없앰(사용자 12-19: 질문에 답하는 글은 짧으면 짧은 대로). 작은 제목 줄은 세지 않는다
+MAX_CHARS = 1500                  # 12-23: 900 → 1500 (긴 글을 기사로 — 재료 17줄짜리 미국 법안 글이 947자).
+                                  # 하한은 없앰(사용자 12-19: 질문에 답하는 글은 짧으면 짧은 대로). 작은 제목 줄은 세지 않는다
 HEAD_MAX = 16                     # 작은 제목 길이 (띄어쓰기 포함)
 ASK_END = re.compile(r"(나|가|까|지|냐|니|요|은|는|언제|얼마|무엇|누구|어디|왜|어떻게)$")   # 물음꼴 끝 (12-19 라이트가 '새로운 기능'처럼 이름 꼴로 씀)
 # 강조 (블로그 12절 R16, 11-22): **결과** 문단마다 1곳 · ==재료에 있는 이유== 문단마다 0 ~ 2곳. 어기면 고쳐 쓰지 않고 표시만 뗀다
@@ -864,11 +865,19 @@ def _in_fact(num, after, fact_text):
     return len(tok) > len(num) and tok in fact_text and not (AMOUNT_AFTER.match(after) and not after.startswith("%"))
 
 
+FACT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9\-]*\d[A-Za-z0-9\-]*"      # 이름 속 숫자: 'SKL35501' · 'M4CXR'
+                       r"|[A-Za-z]{2,}\s\d{4}(?!\d|년)"                  # 'CES 2027'
+                       r"|\d+(?:\.\d+)?\s?대\s?\d+(?:\.\d+)?")         # 비율 · 경쟁률 '1.6대 1'
+
+
 def num_issues(text, where, ok_set, bad_set, fact_text):
     """재료에 없는 숫자 · 한 곳만 쓴 숫자."""
     issues = []
     text = DATE.sub(" ", text)                         # 2026.11.19 같은 날짜 표기는 숫자 검사에서 뺀다
     text = NAME_NUM.sub(" ", text)                     # 지수 · 제품 이름 속 숫자도 뺀다
+    flat = re.sub(r"\s", "", fact_text)                # 12-23: 재료에 글자 그대로 있는 이름 · 비율 속 숫자('CES 2027' · 'SKL35501' · '1.6대 1')는
+    text = FACT_NAME.sub(lambda m: " " if re.sub(r"\s", "", m.group()) in flat    # 값이 아니다 — 한 곳 숫자가 든 것만 그대로 검사
+                         and not (_digits(m.group()) & bad_set) else m.group(), text)
     for m in KO_AMT.finditer(text):                    # 12-20: '1조 8,770억' · '126,200'처럼 값이 재료 숫자와 같으면 통과
         v = ko_value(m.group())
         if (v is None or TIME_UNIT.match(text[m.end():m.end() + 4]) or RANGE_TIME.match(text[m.end():m.end() + 8])
@@ -1359,7 +1368,7 @@ def prep(ev):
     대상도 겹치지 않는 줄은 뺀다(묶기 잘못으로 다른 일이 섞인 것) ③ 1급 한 곳 줄의 숫자는 쓸 수 있는 숫자로 옮긴다."""
     rows = ev.get("facts", [])
     if any("eligible" in f for f in rows):
-        rows = [f for f in rows if f.get("eligible")]
+        rows = [f for f in rows if f.get("eligible") or (EVENT_DETAIL and f.get("detail"))]
     subj = Counter(threads.norm(f.get("subject")) for f in rows if len(threads.norm(f.get("subject"))) >= 2)
     dropped = 0
     if subj:
@@ -1386,7 +1395,7 @@ def prep(ev):
         if stock and not any(len(x) >= 2 and x in tn for x in stock):   # 종목 있는 일만 (미 상원 · 고용동향 · 금감원은 이름 그대로)
             sj, ob = str(f0.get("subject") or "").strip(), str(f0.get("object") or "").strip()
             wt = sj if not ob or threads.norm(ob) == threads.norm(sj) else f"{sj}, {ob}"
-    one = {_num_key(n) for f in rows if f.get("oneGrade") for n in f.get("numbers") or []}
+    one = {_num_key(n) for f in rows if f.get("oneGrade") or (EVENT_DETAIL and f.get("detail")) for n in f.get("numbers") or []}
     numbers = [dict(n, agreed=True, oneGrade=True) if not n.get("agreed") and _num_key(n) in one else n
                for n in ev.get("numbers", [])]
     return dict(ev, facts=rows, numbers=numbers, **({"write_title": wt} if wt else {})), dropped
@@ -1620,6 +1629,8 @@ def gather_threads(events, past_events, tally=None):
 
 MIN_BODY = int(os.environ.get("MIN_BODY", "300"))   # 12-23 사용자: 긴 글만 기사(요약 상자 · 작은 제목), 짧은 글은 홈 한 줄 팝업 — 다 쓴 본문(작은 제목 빼고)이
                                                     # 이보다 짧으면 블로그 `posts` 에 넘기지 않는다(status '짧음'). 사실 줄은 그대로 `facts` 에 있다.
+EVENT_DETAIL = os.environ.get("EVENT_DETAIL", "1") == "1"   # 12-23: 확인 기준을 사실마다 → 사건마다. 두 곳 이상이 다룬 사건이면 한 곳만 전한
+                                                             # 세부 사실 · 숫자(collect `detail`)도 글 재료로 쓴다. 0 이면 앞 기준(eligible 줄만)
 MIN_FACTS = 3             # 86절 R131 (12-20 사용자: 사실 하나로 쓴 글은 읽기 피곤하다 · 오후: 한두 개면 홈 한 줄로, 3개부터 기사) — 서로 다른 사실 줄이 이만큼 있어야 글을 쓴다
 
 
