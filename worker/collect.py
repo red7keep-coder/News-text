@@ -36,6 +36,7 @@ import names
 import number_style
 from names import famous_plain
 import net
+from common import clean_title, log, num_key
 
 KST = timezone(timedelta(hours=9))
 MAX_FETCH = int(os.environ.get("MAX_FETCH") or 50)     # 실행당 본문을 받을 기사 수 (하루 두 번 → 100건)
@@ -277,19 +278,8 @@ JSON만 답하세요: {{"events":[{{"title":"","cat":"코드","scheduled":false,
 """
 
 
-def log(msg):
-    print(msg, flush=True)
-
-
 def aid(url):
     return hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
-
-
-def clean_title(t):
-    """목록 제목에 남은 HTML 기호(&apos; · 두 번 감싼 &amp;quot;)를 푼다."""
-    for _ in range(2):
-        t = html.unescape(t)
-    return t.strip()
 
 
 def norm_label(s):
@@ -1401,11 +1391,6 @@ def extract_facts(chosen, texts, stats):
 
 
 # ---------- ⑤ 사건 ----------
-
-def num_key(n):
-    """값과 단위를 붙여 띄어쓰기 · 쉼표를 뺀다. '1조 달러' · '1조달러' · ('1조', '달러')를 같은 숫자로 본다."""
-    return re.sub(r"[\s,]", "", f"{n['value']}{n['unit']}")
-
 
 # ---------- 서로 다른 출처 세기 ----------
 # 같은 기사를 받아 실은 언론사를 두 곳으로 세면 '두 곳 이상' 확인이 무너진다 (11-19: 파이낸셜뉴스가 뉴시스 기사를 그대로 실음).

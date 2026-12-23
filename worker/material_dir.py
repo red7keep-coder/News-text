@@ -16,8 +16,8 @@ import hashlib
 import os
 import re
 from collections import Counter
-from datetime import timedelta
 
+import common
 import llm
 
 BATCH = 25
@@ -488,23 +488,11 @@ def _cache_get(db, keys):
 
 
 def _cache_put(db, rows, now):
-    if db is None or not rows:
-        return
-    items = list(rows.items())
-    for s in range(0, len(items), 400):
-        batch = db.batch()
-        for k, dirs in items[s:s + 400]:
-            batch.set(db.collection("material_dir").document(k), {"dirs": dirs, "at": now})
-        batch.commit()
+    common.cache_put(db, "material_dir", [(k, {"dirs": dirs, "at": now}) for k, dirs in rows.items()])
 
 
 def prune(db, now):
-    from google.cloud.firestore_v1.base_query import FieldFilter
-    old = list(db.collection("material_dir").where(filter=FieldFilter("at", "<", now - timedelta(days=CACHE_DAYS)))
-               .select(["at"]).stream())
-    for d in old:
-        d.reference.delete()
-    return len(old)
+    return common.cache_prune(db, "material_dir", now, CACHE_DAYS)
 
 
 def label(evs, db=None, now=None):

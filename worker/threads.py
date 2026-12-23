@@ -14,6 +14,7 @@ from collections import Counter
 from datetime import timedelta, timezone
 
 import llm
+from common import num_key
 
 KST = timezone(timedelta(hours=9))
 DAYS = 7                   # 지난 며칠 사건과 잇나 (41절 R65)
@@ -46,10 +47,6 @@ def _grams(s):
     return {s[i:i + 2] for i in range(len(s) - 1)} or ({s} if s else set())
 
 
-def _num_key(n):
-    return re.sub(r"[\s,]", "", f"{n.get('value', '')}{n.get('unit', '')}")
-
-
 def keys(ev):
     """사건 → 맞추기 열쇠. subject 가 없는 옛 사실(첫 적용 전)은 who 를 주체로 쓰고 대상은 비운다 (71절 첫 7일)."""
     subj, obj, nums, codes = set(), set(), set(), set()
@@ -65,7 +62,7 @@ def keys(ev):
         if len(o) >= 2:
             obj.add(o)
         for n in f.get("numbers") or []:
-            k = _num_key(n)
+            k = num_key(n)
             if len(re.sub(r"\D", "", k)) >= 2:         # '1%' · '3곳' 같은 흔한 한 자리 숫자는 열쇠로 안 씀
                 nums.add(k)
         for st in f.get("stocks") or []:

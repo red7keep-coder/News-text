@@ -21,7 +21,6 @@
 요약이 되어 라이트로 — 나간 글 15편 시험에서 11 ~ 12편 통과. 예전 기본 = gemini-4-hydrogen → gemini-3.6-flash(하루 20회 · 분당 5회).
 사실 확인: GEMINI_CHECK_MODELS (기본 gemini-3.5-flash-lite → gemini-3.1-flash-lite). 하루 500회.
 """
-import html
 import os
 from collections import Counter
 import re
@@ -38,6 +37,7 @@ import names
 import number_style
 import questions
 import threads
+from common import clean_title, event_key, log, num_key
 
 KST = timezone(timedelta(hours=9))
 # 미국 글쓰기 (12-19): MARKET=us 면 미국 사건 목록(eventsets_us)으로 쓰고 수집기 글은 posts_us 에 둔다.
@@ -241,10 +241,6 @@ WRAP = re.compile(r"마감|시황|증시|특징주|코스피|코스닥|지수|�
 PRICE_CATS = {"MARKET_STRUCTURE", "OIL_ENERGY", "RATES_FED", "FX_GLOBAL", "CRYPTO", "INFLATION", "GROWTH_JOBS"}
 
 
-def log(msg):
-    print(msg, flush=True)
-
-
 def coll(name):
     return f"{name}_us" if US else name
 
@@ -350,14 +346,6 @@ def add_tickers(text, ev):
         text = text[:j] + f"({code})" + text[j:]
         done.append(f"{ko}({code})")
     return text, done
-
-
-def clean_title(t):
-    """목록의 제목에 남은 HTML 기호(&apos; · 두 번 감싼 &amp;quot;)를 푼다."""
-    t = t or ""
-    for _ in range(2):
-        t = html.unescape(t)
-    return t.strip()
 
 
 def _words(s):
@@ -1353,14 +1341,6 @@ def write_one(ev, today):
     return post, issues, tries, used, fact
 
 
-def event_key(ev):
-    return sorted({s.get("url") for s in ev.get("sources", []) if s.get("url")})
-
-
-def _num_key(n):
-    return re.sub(r"[\s,]", "", f"{n.get('value', '')}{n.get('unit', '')}")
-
-
 def _same_subj(a, b):
     return a == b or (len(a) >= 2 and len(b) >= 2 and (a in b or b in a))
 
@@ -1398,8 +1378,8 @@ def prep(ev):
         if stock and not any(len(x) >= 2 and x in tn for x in stock):   # 종목 있는 일만 (미 상원 · 고용동향 · 금감원은 이름 그대로)
             sj, ob = str(f0.get("subject") or "").strip(), str(f0.get("object") or "").strip()
             wt = sj if not ob or threads.norm(ob) == threads.norm(sj) else f"{sj}, {ob}"
-    one = {_num_key(n) for f in rows if f.get("oneGrade") or (EVENT_DETAIL and f.get("detail")) for n in f.get("numbers") or []}
-    numbers = [dict(n, agreed=True, oneGrade=True) if not n.get("agreed") and _num_key(n) in one else n
+    one = {num_key(n) for f in rows if f.get("oneGrade") or (EVENT_DETAIL and f.get("detail")) for n in f.get("numbers") or []}
+    numbers = [dict(n, agreed=True, oneGrade=True) if not n.get("agreed") and num_key(n) in one else n
                for n in ev.get("numbers", [])]
     return dict(ev, facts=rows, numbers=numbers, **({"write_title": wt} if wt else {})), dropped
 
@@ -1409,7 +1389,7 @@ def material(ev):
     seen, out = set(), []
     for f in ev.get("facts", []):
         sig = (threads.norm(f.get("subject")), threads.norm(f.get("object")),
-               tuple(sorted({_num_key(n) for n in f.get("numbers") or []})), threads.norm(f.get("what"))[:80])
+               tuple(sorted({num_key(n) for n in f.get("numbers") or []})), threads.norm(f.get("what"))[:80])
         if sig not in seen:
             seen.add(sig)
             out.append({"s": sig[0], "o": sig[1], "n": list(sig[2]), "w": sig[3]})
@@ -1447,12 +1427,12 @@ def _near_now(f, now_rows):
     """지난 회차 사실 줄 f 가 이번 회차 사실 줄과 같은 일인가: 주체가 같고, 대상이 겹치거나 숫자가 같다.
     thread 는 회차마다 이어 붙어 7일이면 다른 일까지 번진다 — 이번 사건에서 멀어진 줄은 글 재료로 안 쓴다."""
     sj, ob = threads.norm(f.get("subject")), threads.norm(f.get("object"))
-    nk = {_num_key(n) for n in f.get("numbers") or []}
+    nk = {num_key(n) for n in f.get("numbers") or []}
     for g in now_rows:
         gs, go = threads.norm(g.get("subject")), threads.norm(g.get("object"))
         if len(sj) < 2 or len(gs) < 2 or not _same_subj(sj, gs):
             continue
-        if (len(ob) >= 2 and len(go) >= 2 and threads._obj_rel({ob}, {go}) != "none") or (nk & {_num_key(n) for n in g.get("numbers") or []}):
+        if (len(ob) >= 2 and len(go) >= 2 and threads._obj_rel({ob}, {go}) != "none") or (nk & {num_key(n) for n in g.get("numbers") or []}):
             return True
     return False
 
@@ -1479,7 +1459,7 @@ def _fact_vals(f):
     out = set()
     for n in f.get("numbers") or []:
         a = number_style.amount(n)
-        out.add((str(a[0].normalize()), a[1]) if a else _num_key(n))
+        out.add((str(a[0].normalize()), a[1]) if a else num_key(n))
     return out
 
 
@@ -1517,7 +1497,7 @@ def past_history(far, now_rows, olds):
     for e in olds:
         for f in e.get("facts") or []:
             day_of[id(f)] = f.get("when") or e.get("firstSeen") or ""
-        agreed |= {_num_key(n) for n in e.get("numbers") or [] if n.get("agreed")}
+        agreed |= {num_key(n) for n in e.get("numbers") or [] if n.get("agreed")}
     now_days = [f.get("when") for f in now_rows if re.fullmatch(r"\d{4}-\d{2}-\d{2}", f.get("when") or "")]
     start = min(now_days) if now_days else "9999"
     rows = []
@@ -1537,7 +1517,7 @@ def past_history(far, now_rows, olds):
         if any(_same_fact(f, g) for g in now_rows) or any(_same_fact(f, g["_f"]) for g in rows):
             continue
         rows.append({"date": day_of[id(f)], "what": (f.get("what") or "").strip(), "subject": f.get("subject") or "",
-                     "numbers": [n for n in f.get("numbers") or [] if _num_key(n) in agreed], "_f": f})
+                     "numbers": [n for n in f.get("numbers") or [] if num_key(n) in agreed], "_f": f})
     rows = sorted(rows, key=lambda r: r["date"])[-HIST_MAX:]
     return [{k: v for k, v in r.items() if k != "_f"} for r in rows]
 
@@ -1549,7 +1529,7 @@ def mark_posted(ev, thread_mats):
         return ev
     hist = []
     for h in ev["history"]:
-        m = {"s": threads.norm(h["subject"]), "o": "", "n": sorted({_num_key(n) for n in h["numbers"]}),
+        m = {"s": threads.norm(h["subject"]), "o": "", "n": sorted({num_key(n) for n in h["numbers"]}),
              "w": threads.norm(h["what"])[:80]}
         slug = next((sl for mats, sl in thread_mats if sl and _covered(m, mats)), "")
         hist.append(dict(h, post=slug))
@@ -1600,14 +1580,14 @@ def gather_threads(events, past_events, tally=None):
         facts = _dedup_rows(rows)
         tally["sameFactRows"] += len(rows) - len(facts)
         nums = {}
-        kept = {_num_key(n) for f in facts for n in f.get("numbers") or []}
+        kept = {num_key(n) for f in facts for n in f.get("numbers") or []}
         for x in olds + mates:
             for n in x.get("numbers") or []:
-                if x in olds and _num_key(n) not in kept:   # 12-20: 지난 회차 숫자는 남긴 사실 줄에 든 것만 (마이크론 글 숫자 목록에 남의 4분기 예상치 100줄)
+                if x in olds and num_key(n) not in kept:   # 12-20: 지난 회차 숫자는 남긴 사실 줄에 든 것만 (마이크론 글 숫자 목록에 남의 4분기 예상치 100줄)
                     continue
-                d = nums.get(_num_key(n))
+                d = nums.get(num_key(n))
                 if d is None:
-                    nums[_num_key(n)] = dict(n, outlets=sorted(set(n.get("outlets") or [])))
+                    nums[num_key(n)] = dict(n, outlets=sorted(set(n.get("outlets") or [])))
                     continue
                 d["outlets"] = sorted(set(d["outlets"]) | set(n.get("outlets") or []))
                 d["sources"] = max(d.get("sources", 0), n.get("sources", 0))

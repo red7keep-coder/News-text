@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 import llm
 import material_map
 import write
+from common import log
 
 KST = timezone(timedelta(hours=9))
 MAX_CALLS = int(os.environ.get("MAX_CALLS") or 200)
@@ -30,10 +31,6 @@ DOC_LIMIT = 1_040_000          # Firestore 문서 1MB(1,048,576) — 이름 · �
 # 정기 회차 시간대(KST, 시작 10분 전 ~ 보통 끝나는 때 + 여유): 미국 06:00 · 정기 07:00 · 가벼운 11:50 · 15:45 · 정기 17:30
 BUSY = [((5, 50), (6, 30)), ((6, 50), (7, 50)), ((11, 40), (12, 30)), ((15, 35), (16, 30)), ((17, 20), (18, 20))]
 KINDS = (("headlines", "items", "기사"), ("facts", "events", "사건"))
-
-
-def log(msg):
-    print(msg, flush=True)
 
 
 def busy(now=None):
