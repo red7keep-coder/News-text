@@ -377,6 +377,11 @@ def plain(body):
     return HL.sub(r"\1", BOLD.sub(r"\1", body or "")).replace("**", "").replace("==", "")
 
 
+def body_len(body):
+    """본문 글자 수 — 작은 제목 줄 · 굵게 표시 · 줄바꿈 빼고 (기사로 낼 만큼 긴가, MIN_BODY)."""
+    return len(re.sub(r"(?m)^#+ .*$|[*=]|\n", "", body or ""))
+
+
 def split_head(para):
     """문단 → (작은 제목 또는 '', 글). 작은 제목은 문단 첫 줄의 '## …'."""
     first, _, rest = (para or "").strip().partition("\n")
@@ -1612,6 +1617,8 @@ def gather_threads(events, past_events, tally=None):
     return out
 
 
+MIN_BODY = int(os.environ.get("MIN_BODY", "300"))   # 12-23 사용자: 긴 글만 기사(요약 상자 · 작은 제목), 짧은 글은 홈 한 줄 팝업 — 다 쓴 본문(작은 제목 빼고)이
+                                                    # 이보다 짧으면 블로그 `posts` 에 넘기지 않는다(status '짧음'). 사실 줄은 그대로 `facts` 에 있다.
 MIN_FACTS = 3             # 86절 R131 (12-20 사용자: 사실 하나로 쓴 글은 읽기 피곤하다 · 오후: 한두 개면 홈 한 줄로, 3개부터 기사) — 서로 다른 사실 줄이 이만큼 있어야 글을 쓴다
 
 
@@ -1758,7 +1765,7 @@ def main():
         f"지난 흐름을 붙인 사건 {tally['history']}개({tally['historyRows']}줄) · R131 사실이 {MIN_FACTS}개 미만이라 안 쓴 사건 {tally['oneFact']}개")
     today = now.astimezone(KST)
     day = now.astimezone(NY) if US else today             # 글 속 날짜의 기준 (블로그 date 칸은 한국 날짜 그대로)
-    stats = {"ok": 0, "failed": 0, "skipped": 0, "blog": 0}
+    stats = {"ok": 0, "short": 0, "failed": 0, "skipped": 0, "blog": 0}
     for i, ev in enumerate(chosen):
         if time.monotonic() - t_write > WRITE_MINUTES * 60:   # 작업 시간 제한(90분)에 끊기면 뒤 단계(블로그 사실 줄에 글 이어 붙이기)가 빠진다
             stats["late"] = len(chosen) - i
@@ -1772,8 +1779,9 @@ def main():
             if "모든 모델 실패" in str(e) or "429" in str(e) or "503" in str(e) or "접속 실패" in str(e):
                 break                                         # 두 모델 모두 한도면 남은 글은 그날 건너뛴다 (기획안 6절)
             continue
-        status = "초안" if not issues else "검사 실패"
-        stats["ok" if not issues else "failed"] += 1
+        short = not issues and body_len(post["body"]) < MIN_BODY   # 긴 글만 기사로 (사용자 12-20 · 12-23)
+        status = "검사 실패" if issues else "짧음" if short else "초안"
+        stats["failed" if issues else "short" if short else "ok"] += 1
         doc_id = f"{run_id}-{i + 1}"
         db.collection(coll("posts")).document(doc_id).set({
             "status": status, "title": post["title"] if post else "", "body": post["body"] if post else "",
@@ -1792,14 +1800,14 @@ def main():
             "material": material(ev),                   # 71절 R100 ②: 다음 글이 새 사실이 있는지 견줄 재료 꼴 (비공개)
             **({"market": "us"} if US else {}),
         })
-        if not issues and blog_db is not None:
+        if not issues and not short and blog_db is not None:
             try:
                 to_blog(blog_db, doc_id, post, ev, today, now)
                 stats["blog"] += 1
             except Exception as e:                          # 블로그 저장소가 안 돼도 수집기 글은 남는다
                 log(f"   블로그 저장소에 못 씀 ({type(e).__name__})")
         n_para = len(fact["paraDropped"])
-        log(f"⑥ ⑦ {i + 1}편: {status} (시도 {tries}번, 걸린 것 {len(issues)}개, 사실 확인으로 지운 문장 {len(fact['removed'])}개"
+        log(f"⑥ ⑦ {i + 1}편: {status}" + (f"(본문 {body_len(post['body'])}자 — 홈 한 줄로)" if short else "") + f" (시도 {tries}번, 걸린 것 {len(issues)}개, 사실 확인으로 지운 문장 {len(fact['removed'])}개"
             + (f" · 뺀 문단 {n_para}개" if n_para else "") + ")"
             + (f", 숫자 표기 {' · '.join(fact['numberStyle'])}" if fact["numberStyle"] else "")
             + (f", 회사 이름 넣음 {' · '.join(fact['named'])}" if fact["named"] else "")
@@ -1809,7 +1817,7 @@ def main():
             log(f"   블로그 사건별 사실에 글 이어 붙임: 사건 {link_facts(db, blog_db, sets[0].id, es.get('events', []), now)}개")
         except Exception as e:                              # 못 붙여도 글은 그대로 (블로그는 둘 다 싣는다)
             log(f"   블로그 사건별 사실에 글을 못 이어 붙임 ({type(e).__name__})")
-    log(f"⑧ 저장: 초안 {stats['ok']}편, 검사 실패 {stats['failed']}편, 건너뜀 {stats['skipped']}편, "
+    log(f"⑧ 저장: 초안 {stats['ok']}편, 짧아서 기사로 안 냄 {stats['short']}편, 검사 실패 {stats['failed']}편, 건너뜀 {stats['skipped']}편, "
         f"블로그 저장소 {stats['blog']}편" + ("" if blog_db is not None else "(BLOG_PROJECT 없음)") + " · "
         f"Gemini 호출 {llm.stats['calls']}번 {llm.stats['byModel']}" + (f", 오류 {llm.stats['errors']}" if llm.stats["errors"] else ""))
     try:                                                    # 12-20: 글쓰기 회차 기록 (하루 Gemini 한도 나눔을 실측으로 보려고)
