@@ -1792,6 +1792,8 @@ def main():
                 break                                         # 두 모델 모두 한도면 남은 글은 그날 건너뛴다 (기획안 6절)
             continue
         short = not issues and body_len(post["body"]) < MIN_BODY   # 긴 글만 기사로 (사용자 12-20 · 12-23)
+        if short:                                             # 사용자 12-23: 팝업으로 갈 짧은 글은 질문 작은 제목 · 요약 상자 없이 글만
+            post = dict(post, summary="", body=re.sub(r"\n{3,}", "\n\n", no_heads(post["body"])).strip())
         status = "검사 실패" if issues else "짧음" if short else "초안"
         stats["failed" if issues else "short" if short else "ok"] += 1
         doc_id = f"{run_id}-{i + 1}"
