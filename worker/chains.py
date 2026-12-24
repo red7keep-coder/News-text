@@ -5,6 +5,8 @@
   - 사슬 번호 = 재료 줄로(74-1 표, CHAIN_OF_LINE). 표에 없는 줄 = 사슬 아님.
   - 단계 = 추진 · 시작 · 진행 · 끝 · 끊김. 코드가 사실 줄 낱말로 먼저 읽고(STAGE_WORDS), 못 읽은 것만 AI 에 작게 묻는다.
     AI 가 실패하면 그 사건은 `못 이음`.
+  - 세부 단계 `phase`(88절, K13 · M1 · K12 · M3 · K6) = 코드가 낱말로만 읽는다. 앞으로 갈 때만 새 줄(같은 단계 안 1상 → 2상,
+    끝난 사슬의 준공 → 양산 · 허가 → 출시도). 뒤로 가거나 같으면 다시 실림. M1 공개 앞(개발 착수 · 시제품 · 시험) = 추진.
   - 잇기 = 같은 종목(code) · 같은 사슬 번호의 열린 사슬 가운데 ① 같은 thread(69절 — 7일 안의 같은 일) ② 열쇠(주체 · 대상)가 맞는 것.
     둘 이상이 남으면 `못 이음`, 앞 단계 없이 진행 · 끝 · 끊김이 오면 `기록 밖`. 잘못 잇는 것이 나뉘는 것보다 해롭다.
   - 같은 사슬 · 같은 단계의 다시 실림은 줄을 만들지 않고 last_seen 만 고친다(사건은 여러 회차에 다시 나온다).
@@ -86,6 +88,47 @@ MONTHS_RX = re.compile(r"(\d+)\s*개월\s*(?:이내|내)에?\s*재공시")
 
 stats = Counter()
 
+# 88절 R137 (블로그 답 88-3): 세부 단계 `phase` — `stage` 다섯 칸은 그대로 두고 덧붙이는 칸. 사슬마다 순서대로
+# (이름, 낱말, 이 세부 단계만 읽혔을 때의 stage). 코드가 낱말로만 읽고(AI 0), 못 읽으면 빈 칸. 앞날 문장('3상 진입 예정')은 안 봄.
+# phase 는 앞으로만 간다: 표 순서에서 뒤로 가거나 같은 세부 단계면 새 줄을 내지 않는다(다시 실린 기사).
+_TRIAL = r"(?<![\d.,~])({n})[ab]?(/\d[ab]?)?\s?상(?![승장향반위태황대품여금하])"
+_P = {
+    "K13": [("전임상", r"전임상|비임상|독성\s?시험", PUSH),
+            ("임상 신청(IND)", r"IND|(임상|시험)\s?(시험\s?)?계획서?\s?(을|를)?\s?(\S+\s?){0,3}(승인|신청|제출)", START),
+            ("1상", _TRIAL.format(n="1"), START),
+            ("2상", _TRIAL.format(n="2"), START),
+            ("3상", _TRIAL.format(n="3"), START),
+            ("결과 발표", r"톱라인|탑라인|(중간|최종|주요|시험|임상)\s?결과|결과\s?(를\s?)?(발표|공개|확인|도출)|(유효성|비열등성|안전성)을?\s?(입증|확인)", GO),
+            ("허가 신청", r"(품목|판매|시판)\s?허가\s?(를\s?)?(신청|제출)|허가를?\s?신청|BLA|NDA", GO),
+            ("허가", r"(품목|판매|시판|제조판매)\s?(허가|승인)\s?(를|을)?\s?(받|획득|취득)|허가를?\s?(받았|획득)", END),
+            ("출시", r"출시했|출시를?\s?(시작|개시)|발매|판매를?\s?시작", END)],
+    "M1": [("개발 착수", r"개발에?\s?(착수|돌입|나서|나섰|들어)|개발\s?중|개발하고\s?있", PUSH),
+           ("시제품", r"시제품|프로토타입|시험\s?생산", PUSH),
+           ("시험", r"(성능|실증|품질)\s?(시험|테스트)|시범\s?(운영|서비스)|베타\s?(서비스|테스트)|실증", PUSH),
+           ("공개", r"공개|발표|선보|첫선", START),
+           ("사전 판매", r"사전\s?(예약|판매|주문)|예약\s?판매", GO),
+           ("출시", r"출시|판매를?\s?시작|정식\s?서비스|양산", END)],
+    "K12": [("투자 결정", r"투자\s?(를\s?)?(결정|확정)|투자하기로|짓기로|건설하기로|증설하기로|신설하기로|착공하기로", START),
+            ("착공", r"착공(?!하기로|할\s|\s?예정|\s?계획)|첫\s?삽|기공식", START),   # '내년 3월 착공하기로' = 투자 결정
+            ("준공", r"준공|완공", END),
+            ("시험 가동", r"시험\s?가동|시운전|시범\s?가동", END),
+            ("양산", r"양산|본격\s?가동|상업\s?가동|가동을?\s?(시작|개시)|가동에?\s?들어", END)],
+    "M3": [("MOU", r"양해각서|MOU|업무\s?협약|협약을?\s?(체결|맺)|제휴\s?(를\s?)?(체결|맺)|파트너십|손잡|맞손|협력하기로", START),
+           ("공동 개발", r"공동\s?(개발|연구)에?\s?(착수|돌입|들어|나서)|공동\s?개발한|공동\s?개발을?\s?(마쳤|완료)|공동\s?개발\s?중", GO),
+           ("시험 공급", r"(시험|샘플|시범)\s?(공급|납품|적용)|실증", GO),
+           ("본계약", r"본계약", END),
+           ("상용화", r"상용화|납품을?\s?시작|공급을?\s?시작|출시", END)],
+    "K6": [("제기", r"소송을?\s?(제기|냈)|제소|고소|고발|손해배상\s?(을\s?)?청구", START),
+           ("1심", r"1심|일심", GO),
+           ("2심", r"2심|항소심|항소했|항소를?\s?제기|고등법원|고법", GO),
+           ("3심", r"3심|상고심|대법원|상고했|상고를?\s?제기", GO),
+           ("확정", r"확정\s?판결|판결이?\s?확정|형이?\s?확정|무죄\s?확정", END)],
+}
+PHASES = {c: [p for p, _, _ in ps] for c, ps in _P.items()}
+PHASE_RX = {c: [(p, re.compile(rx), st) for p, rx, st in ps] for c, ps in _P.items()}
+PRE_OPEN = {"개발 착수", "시제품", "시험"}                # 88-3 Q75: M1 공개 앞 단계 = stage 추진 + phase
+PLAN_DOC_RX = re.compile(r"(시험|임상)\s?계획서?")      # 서류 이름 속 '계획' — 앞날 문장이 아님
+
 
 def chain_of(row):
     line = row.get("map_line") or ""
@@ -104,6 +147,18 @@ def _cited(row):
 
 
 FUTURE_RX = re.compile(r"예정|계획|목표|방침|전망|앞두")      # 앞날 문장 ('종결할 예정' · '종결 예정일은', 12-19)
+
+
+def _later(f, row):
+    """사실의 때가 사건의 가장 이른 기사 게시일보다 뒤인가 — '내년 1월 5일 출시한다'처럼 현재형으로 쓴 앞날.
+    같은 날이면 아님('오늘 출시한다'는 일어난 일로 본다). 때가 날짜 꼴이 아니거나 게시일을 모르면 아님."""
+    when, day = f.get("when") or "", (row.get("first_at") or "")[:10]
+    return bool(day and re.fullmatch(r"\d{4}-\d{2}(-\d{2})?", when) and when > day[:len(when)])
+
+
+DECIDED = {"투자 결정"}                                  # '내년 3월 착공하기로 했다' — 때는 앞날이어도 결정은 지금 일어난 일
+
+
 NEG_RX = re.compile(r"(철회|무산|포기|백지화|취소|해지|해제|파기|폐쇄|중단|결렬|불허)\s?(을|를|는|은)?\s?(하지|되지|할\s?계획이?|할\s?생각이?|없이|은\s?없|는\s?없)\s?(않\S*|없\S*)?")
 
 
@@ -116,7 +171,8 @@ def code_stage(chain, row):
     cs = chain.split("|")
     hits = set()
     ntxt = NEG_RX.sub(" ", txt)                           # "철회하지 않고 원안대로 추진" 의 철회는 끊김이 아님
-    done_txt = " ".join(f.get("what", "") for f in facts if not FUTURE_RX.search(f.get("what", "")))   # '종결할 예정'은 끝이 아님 (12-19)
+    done_txt = " ".join(f.get("what", "") for f in facts                # '종결할 예정' · 때가 게시일 뒤인 '출시한다'는 끝이 아님
+                        if not (_later(f, row) or FUTURE_RX.search(f.get("what", ""))))
     for c in cs:
         for st, rx in STAGE_WORDS.get(c, {}).items():
             if rx.search(ntxt if st == BREAK else done_txt if st == END else txt):
@@ -131,6 +187,31 @@ def code_stage(chain, row):
     if facts and all(f.get("stage") == "discussing" for f in facts) or PUSH_RX.search(txt):
         return PUSH, "code"
     return None, ""
+
+
+def code_phase(chain, row):
+    """88절 R137: 세부 단계 — 표 순서에서 가장 늦은 것(앞날 문장 · 부정 문장 빼고). 표에 없는 사슬 · 못 읽으면 ''."""
+    rxs = PHASE_RX.get(chain)
+    if not rxs:
+        return ""
+    facts, _ = _cited(row)
+    now = [f for f in facts if not FUTURE_RX.search(PLAN_DOC_RX.sub(" ", f.get("what", "")))]   # '시험계획서 승인'은 앞날이 아님
+    txt = NEG_RX.sub(" ", " ".join(f.get("what", "") for f in now if not _later(f, row)))
+    late = NEG_RX.sub(" ", " ".join(f.get("what", "") for f in now if _later(f, row)))   # 때가 게시일 뒤: 지금 내린 결정만 읽음
+    hits = [p for p, rx, _ in rxs if rx.search(txt) or p in DECIDED and rx.search(late)]
+    if chain == "M1" and "시제품" in hits and "공개" in hits:   # '시제품을 공개' = 시제품 (제품 공개가 아님)
+        hits.remove("공개")
+    return hits[-1] if hits else ""
+
+
+def phase_stage(chain, phase):
+    return next((st for p, _, st in PHASE_RX.get(chain, []) if p == phase), None)
+
+
+def phase_ahead(chain, new, old):
+    """새 세부 단계가 앞 세부 단계보다 표 순서에서 뒤인가(앞으로 감). 앞 세부 단계를 모르면 아님 — 배포 전 사슬은 phase 가 없다."""
+    order = PHASES.get(chain) or []
+    return bool(new and old and new in order and old in order and order.index(new) > order.index(old))
 
 
 AI_PROMPT = """너는 주식 뉴스 사건이 '같은 일의 어느 단계'인지 고른다. 사건마다 사슬(일의 종류)과 사실 줄이 주어진다.
@@ -382,11 +463,18 @@ def link(rows, events_facts, open_, now_iso, seen=None, pending=None):
         if not chain:
             continue
         if _to_mou_end(row, chain, open_, events_facts):
-            items.append([row, "M3", END, "code"])
+            items.append([row, "M3", END, "code", code_phase("M3", row)])
             stats["본계약 → M3 끝"] += 1
             continue
         stage, by = code_stage(chain, row)
-        items.append([row, chain, stage, by])
+        ph = code_phase(chain, row)                       # 88절: 세부 단계 (표에 없는 사슬 · 후보 여럿이면 '')
+        if ph:
+            if chain == "M1" and ph in PRE_OPEN and stage not in (END, BREAK):
+                stage, by = PUSH, "code"                  # 88-3 Q75: 개발 착수 · 시제품 · 시험 = 추진 + phase
+            elif stage is None:
+                stage, by = phase_stage(chain, ph), "code"   # 세부 단계 낱말로 단계를 읽음 (AI 안 부름)
+            stats["phase"] += 1
+        items.append([row, chain, stage, by, ph])
     seen = {} if seen is None else seen
     stats["code"] += sum(1 for it in items if it[2] is not None)
     for it in items:                                      # 앞 회차에 AI 가 읽은 단계 — 다시 묻지 않음
@@ -405,15 +493,20 @@ def link(rows, events_facts, open_, now_iso, seen=None, pending=None):
             else:
                 items[i][3] = "ai 실패"
     out = []
-    for row, chain, stage, by in items:
-        sig, esig = _sig(row, chain, stage or ""), _esig(row, chain, stage or "")
+    for row, chain, stage, by, ph in items:
+        sk = (stage or "") + (f"/{ph}" if ph else "")    # 88절: 세부 단계가 바뀐 사건은 다시 본다(앞으로 갔으면 줄)
+        sig, esig = _sig(row, chain, sk), _esig(row, chain, sk)
         pkey = sig.rsplit("|", 1)[0]                      # 사건|사슬 — 단계를 못 읽은 줄과 다음에 읽은 줄을 맞대는 열쇠
         late = pending.get(pkey) if pending.get(pkey, {}).get("kind") == "ai" else None
-        if sig in seen or esig in seen:
+        owner = _owner(row, chain, open_) if stage else None
+        legacy = ph and (_sig(row, chain, stage or "") in seen or _esig(row, chain, stage or "") in seen) \
+            and not (owner and phase_ahead(chain, ph, owner.get("phase", "")))   # 배포 전 표시(세부 단계 없음)로 이미 본 사건
+        if sig in seen or esig in seen or legacy:
             stats["repeat"] += 1
-            ch = _owner(row, chain, open_) if stage else None
-            if ch:                                        # 12-19 확인: 다시 온 사건에도 사슬 표시 — 글은 최근 회차 사건 목록으로 쓴다
-                _mark(row, ch, True, stage)
+            if owner:                                     # 12-19 확인: 다시 온 사건에도 사슬 표시 — 글은 최근 회차 사건 목록으로 쓴다
+                if ph and not owner.get("phase") and chain in PHASES:
+                    owner["phase"] = ph                   # 88절: 배포 전 사슬에 세부 단계를 처음 적어 둠 (줄은 안 냄)
+                _mark(row, owner, True, stage)
             continue
         if by == "ai 실패" and late:                      # 이미 못 이음으로 보낸 사건 — 다음 회차에 다시 묻는다
             stats["repeat"] += 1
@@ -433,7 +526,7 @@ def link(rows, events_facts, open_, now_iso, seen=None, pending=None):
         _, fnums = _cited(row)
         base = {"rid": _rid(sig), "date": date, "time": (row.get("first_at") or "")[11:16], "code": code, "thread": thread,
                 "event": row.get("event", ""), "map_line": row.get("map_line", ""), "chain": chain, "stage": stage or "", "key": key,
-                "f": fnums, "by": by, "next_by": next_by(row), **fact_cols(row, events_facts)}
+                "phase": ph, "f": fnums, "by": by, "next_by": next_by(row), **fact_cols(row, events_facts)}
         if by == "ai 실패":
             out.append(dict(base, cid=None, link="못 이음", prev="", gap=None))
             pending[pkey] = {"kind": "ai", "rid": base["rid"], "at": now_iso}
@@ -443,6 +536,8 @@ def link(rows, events_facts, open_, now_iso, seen=None, pending=None):
         def again_of(ch):                                 # 다시 실림 — 앞 회차에 못 이음으로 보낸 줄이면 그 줄을 고친다
             ch["last_seen"] = now_iso
             stats["repeat"] += 1
+            if ph and not ch.get("phase") and chain in PHASES:   # 배포 전 사슬 · 못 읽은 사슬: 다시 실린 기사로 세부 단계를 처음 적어 둠
+                ch["phase"] = ph
             _mark(row, ch, True, stage)
             _holds(row, ch, code, now_iso, updates)
             if late:
@@ -457,18 +552,25 @@ def link(rows, events_facts, open_, now_iso, seen=None, pending=None):
         hit = []
         if same_thread:                                   # 같은 thread 로 이미 본 사슬 — 다시 실림이거나 다음 단계
             ch = max(same_thread, key=lambda c: c["last_seen"])
-            if ch.get("closed") or ORDER[stage] <= ORDER[ch["stage"]]:
-                again_of(ch)                              # 같은 단계 · 앞 단계의 다시 실림: 줄 없음
+            ahead = phase_ahead(chain, ph, ch.get("phase", ""))
+            if ch.get("closed"):
+                if not (ahead and stage == END and ch["stage"] == END):   # 88절: 끝 뒤 세부 단계(준공 → 양산 · 허가 → 출시)만 줄
+                    again_of(ch)
+                    continue
+            elif ORDER[stage] <= ORDER[ch["stage"]] and not ahead:
+                again_of(ch)                              # 같은 단계 · 앞 단계의 다시 실림: 줄 없음 (세부 단계가 앞으로 갔으면 줄)
                 continue
             hit = [ch]
         else:
             live = [ch for ch in pool if not ch.get("closed") and _same_work(key, base["event"], ch)]
-            again = [ch for ch in live if ORDER[stage] <= ORDER[ch["stage"]] and any(_ev_sim(base["event"], e) >= 0.6 for e in ch.get("events") or [])]
+            ahead = [ch for ch in live if phase_ahead(chain, ph, ch.get("phase", ""))]   # 88절: 세부 단계가 앞으로 간 사슬
+            again = [ch for ch in live if ORDER[stage] <= ORDER[ch["stage"]] and ch not in ahead
+                     and any(_ev_sim(base["event"], e) >= 0.6 for e in ch.get("events") or [])]
             if again:                                     # 같은 단계 · 앞 단계에 거의 같은 사건 이름 = 다시 실림 (12-19: 시작 뒤 '추진' 기사가 새 사슬을 열었다)
                 again_of(again[0])
                 continue
             if stage in (PUSH, START):
-                exact = [ch for ch in live if key and ch.get("key") == key and stage in ch.get("stages", [])]
+                exact = [ch for ch in live if key and ch.get("key") == key and stage in ch.get("stages", []) and ch not in ahead]
                 push = [ch for ch in live if ch["stage"] == PUSH]
                 if exact:                                 # 열쇠까지 같은 같은 단계의 다른 thread = 같은 일 다시 실림
                     exact[0].setdefault("threads", []).append(thread)
@@ -476,6 +578,8 @@ def link(rows, events_facts, open_, now_iso, seen=None, pending=None):
                     continue
                 if stage == START and len(push) == 1:     # 추진 → 시작
                     hit = push
+                elif len(ahead) == 1:                     # 88절: 개발 착수 → 시제품(둘 다 추진) · 1상 → 2상(둘 다 시작)
+                    hit = ahead
             elif len(live) == 1:
                 hit = live
             elif len(live) > 1:
@@ -487,15 +591,29 @@ def link(rows, events_facts, open_, now_iso, seen=None, pending=None):
                     stats["못 이음"] += 1
                     continue
                 hit = keyed
+            if not hit and not live and stage == END and ph:   # 88절: 끝난 사슬의 다음 세부 단계(준공 → 양산 · 허가 → 출시)
+                done = [ch for ch in pool if ch.get("closed") and ch["stage"] == END and _same_work(key, base["event"], ch)
+                        and ch.get("phase") in PHASES.get(chain, [])]
+                fwd = [ch for ch in done if phase_ahead(chain, ph, ch["phase"])]
+                if len(fwd) == 1:
+                    hit = fwd
+                elif done and not fwd:                    # 끝난 사슬의 같은 · 앞 세부 단계 = 다시 실림 (기록 밖 새 사슬을 열지 않음)
+                    again_of(max(done, key=lambda c: c["last_seen"]))
+                    continue
         if hit:
             ch = hit[0]
             c = next(x for x in ch["chain"].split("|") if x in cs)
-            line = dict(base, chain=c, cid=ch["cid"], link="이음", prev=ch.get("last_thread", ""), gap=_gap(ch["last_date"], date))
+            old_ph = ch.get("phase", "")
+            line_ph = ph if (not old_ph or phase_ahead(c, ph, old_ph)) else ""   # phase 는 앞으로만 (88-3 R137)
+            line = dict(base, chain=c, phase=line_ph, cid=ch["cid"], link="이음", prev=ch.get("last_thread", ""), gap=_gap(ch["last_date"], date))
+            if line_ph:
+                ch["phase"] = line_ph
+                stats["phase 이음"] += 1
             ch.update(chain=c, stage=stage, last_date=date, last_seen=now_iso, last_thread=thread,
                       next_by=base["next_by"] or ch.get("next_by", ""), key=ch.get("key") or key)
             _mark(row, ch, False)                         # 앞 단계 이력은 이번 단계를 더하기 전에
             ch.setdefault("stages", []).append(stage)
-            _step(ch, date, stage, base["event"], thread)
+            _step(ch, date, stage, base["event"], thread, line_ph)
             _holds(row, ch, code, now_iso, updates)
             ch["events"] = (ch.get("events") or [])[-2:] + [base["event"]]
             if thread and thread not in ch.get("threads", []):
@@ -513,9 +631,9 @@ def link(rows, events_facts, open_, now_iso, seen=None, pending=None):
             line = dict(base, chain=c, cid=cid, link=lk, prev="", gap=None)
             open_[cid] = {"cid": cid, "chain": c, "code": code, "key": key, "start": date, "last_date": date, "last_seen": now_iso,
                           "stage": stage, "stages": [stage], "events": [base["event"]], "threads": [thread] if thread else [], "last_thread": thread,
-                          "next_by": base["next_by"]}
+                          "next_by": base["next_by"], "phase": ph}
             _mark(row, open_[cid], False)
-            _step(open_[cid], date, stage, base["event"], thread)
+            _step(open_[cid], date, stage, base["event"], thread, ph)
             _holds(row, open_[cid], code, now_iso, updates)
             if stage in (END, BREAK):
                 open_[cid]["closed"] = now_iso
@@ -554,8 +672,9 @@ def _settle(open_, pending, now_iso):
 STEPS_MAX = 12            # 사슬마다 단계 이력(날짜 · 단계 · 사건 이름) — write.py 가 '앞선 단계'로 글에 씀
 
 
-def _step(ch, date, stage, event, thread=""):
-    ch["steps"] = (ch.get("steps") or [])[-(STEPS_MAX - 1):] + [{"date": date, "stage": stage, "event": event, "thread": thread}]
+def _step(ch, date, stage, event, thread="", phase=""):
+    st = {"date": date, "stage": stage, "event": event, "thread": thread}
+    ch["steps"] = (ch.get("steps") or [])[-(STEPS_MAX - 1):] + [dict(st, phase=phase) if phase else st]
 
 
 def _mark(row, ch, repeat, stage=""):
@@ -563,7 +682,7 @@ def _mark(row, ch, repeat, stage=""):
     steps = list(ch.get("steps") or [])
     if repeat and steps and steps[-1].get("stage") == stage:
         steps = steps[:-1]
-    row["_chain"] = {"cid": ch["cid"], "chain": ch["chain"], "stage": ch.get("stage", ""), "repeat": repeat,
+    row["_chain"] = {"cid": ch["cid"], "chain": ch["chain"], "stage": ch.get("stage", ""), "phase": ch.get("phase", ""), "repeat": repeat,
                      "start": ch.get("start", ""), "prev": steps[-5:]}
 
 
@@ -582,12 +701,12 @@ def prune(open_, now, seen=None, pending=None):
 
 
 def open_view(open_, today):
-    """R108 열린 사슬 목록 꼴: cid · key · start · last_date · last_seen · stage · next_by (+ chain · code · 열림 n일째 · 기한 지남)."""
+    """R108 열린 사슬 목록 꼴: cid · key · start · last_date · last_seen · stage · phase(88절) · next_by (+ chain · code · 열림 n일째 · 기한 지남)."""
     out = []
     for ch in open_.values():
         if ch.get("closed"):
             continue
-        out.append({k: ch.get(k, "") for k in ("cid", "chain", "code", "key", "start", "last_date", "last_seen", "stage", "next_by")}
+        out.append({k: ch.get(k, "") for k in ("cid", "chain", "code", "key", "start", "last_date", "last_seen", "stage", "phase", "next_by")}
                    | {"days": _gap(ch["start"], today) or 0, "overdue": bool(ch.get("next_by") and ch["next_by"] < today)})
     return out
 

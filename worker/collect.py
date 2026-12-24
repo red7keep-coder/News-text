@@ -36,6 +36,7 @@ import names
 import number_style
 from names import famous_plain
 import net
+from common import clean_title, log, num_key
 
 KST = timezone(timedelta(hours=9))
 MAX_FETCH = int(os.environ.get("MAX_FETCH") or 50)     # 실행당 본문을 받을 기사 수 (하루 두 번 → 100건)
@@ -77,6 +78,7 @@ OUTLOOK_EXTRA = 10         # 시장 전망 기사를 본문 받기에 따로 더
 LIGHT_FETCH = 20           # 가벼운 회차에 본문을 받을 기사 수 (2곳 이상 사건만, 31절 R39)
 DONE_HOURS = 36            # 이 기간에 사실을 뽑은 기사는 본문을 다시 받지 않는다 (31절 R41)
 PER_EVENT = 3              # 한 사건에서 본문을 받을 최대 언론사 수
+FACTS_PER_ARTICLE = 12     # 12-23: 8 → 12 (본문 1건에서 사실 1줄만 뽑던 것 — 글 재료가 모자랐다)
 FACT_BATCH_N = 5           # 사실 뽑기 한 번에 넣을 기사 수
 FACT_BATCH_CHARS = 40_000  # 사실 뽑기 한 번에 넣을 본문 글자 수 (기사를 자르지 않고 묶음을 나눈다)
 
@@ -224,7 +226,11 @@ FACTS_PROMPT = """아래 기사들에서 사실만 뽑으세요. 결과는 내�
 - what · who {count_rule}
 - when은 기사에 적힌 만큼만 씁니다. 연월만 있으면 YYYY-MM, 연도만 있으면 YYYY. 없는 월 · 일을 01로 채우지 마세요.
 - 숫자가 알맹이인 사실은 what에 숫자를 넣으세요. "자산총계 · 실적이 공개되었다"처럼 무엇이 나왔다는 말만 있는 문장은 쓰지 마세요.
-- 기사 하나에 사실 1 ~ 8개. 사실이 없는 기사(칼럼 · 목록 기사 등)는 facts를 빈 배열로.
+- 기사 하나에서 본문에 있는 사실을 빠짐없이 뽑습니다(보통 3 ~ 8개, 많으면 12개). 첫 문단의 한 가지만 뽑고 멈추지 마세요.
+  독자가 물을 것마다 본문에 답이 있으면 사실 하나로 씁니다: 얼마(금액 · 수량 · 비율) · 누구와(상대 · 대상) · 언제(일정 · 기한 · 다음 절차) ·
+  어디서 · 어떤 조건(방식 · 기간 · 범위) · 왜(회사 · 기관이 밝힌 이유 · 목적) · 앞서 있던 일(지난 발표 · 지난 실적 · 경위).
+  한 문장에 여러 사실을 몰아 쓰지 말고 사실마다 한 문장으로 나눕니다. 본문에 없으면 만들지 않습니다.
+  사실이 없는 기사(칼럼 · 목록 기사 등)는 facts를 빈 배열로.
 - cat은 다음 분류 코드 중 하나: {cats}
 
 outlooks — 사실과 따로, 투자회사가 낸 시장 전망 숫자 · 결론만 기사마다 뽑습니다(없으면 빈 배열):
@@ -272,19 +278,8 @@ JSON만 답하세요: {{"events":[{{"title":"","cat":"코드","scheduled":false,
 """
 
 
-def log(msg):
-    print(msg, flush=True)
-
-
 def aid(url):
     return hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
-
-
-def clean_title(t):
-    """목록 제목에 남은 HTML 기호(&apos; · 두 번 감싼 &amp;quot;)를 푼다."""
-    for _ in range(2):
-        t = html.unescape(t)
-    return t.strip()
 
 
 def norm_label(s):
@@ -787,11 +782,10 @@ def _num_conflict(g):
     for x in g:
         for n in x.get("numbers") or []:
             k = (re.sub(r"\s", "", n.get("name") or ""), n.get("kind", ""))
-            v = num_key(n)
-            for art, v2 in seen.get(k, []):
-                if art != x.get("article") and v2 != v:
-                    return True
-            seen.setdefault(k, []).append((x.get("article"), v))
+            for art, n2 in seen.get(k, []):
+                if art != x.get("article") and num_key(n2) != num_key(n) and not number_style.round_same(n, n2):
+                    return True                          # 12-20: '636억1천만' · '636억1300만'처럼 반올림 차이는 엇갈림이 아님
+            seen.setdefault(k, []).append((x.get("article"), n))
     return False
 
 
@@ -824,8 +818,13 @@ def annotate_eligible(events):
         for g in rows.values():
             f = _rep_fact(g)
             r = kr_eligible(g, f, f.get("sources", 1))
+            q = f.get("quote") or {}
+            detail = (not r["eligible"] and not r["_conflict"] and ev.get("sourceCount", 0) >= 2   # 12-23: 사건을 두 곳 이상이 다뤘으면
+                      and not all(x.get("excl") for x in g)                                      # 한 곳만 전한 세부도 글 재료로 (write.EVENT_DETAIL).
+                      and not (f.get("stage") == "discussing" and f.get("numbers"))              # K2 [단독] · K3 검토 중 숫자 · K1 본문에 없는 발언 ·
+                      and not (q and not q.get("verified")))                                     # K4 값 엇갈림은 그대로 안 씀. 블로그 사실 줄(eligible)은 그대로
             for x in g:
-                x["eligible"], x["oneGrade"] = r["eligible"], r["_one"]
+                x["eligible"], x["oneGrade"], x["detail"] = r["eligible"], r["_one"], detail
 
 
 def merge_into(a, b, same):
@@ -1385,18 +1384,13 @@ def extract_facts(chosen, texts, stats):
                     f["copied"] = True          # 기사 문장과 겹침. 글에 쓰지 않는다 (받는 쪽이 거름)
                     stats["copiedFacts"] += 1
                 facts.append(f)
-            c["facts"] = facts[:8]
+            c["facts"] = facts[:FACTS_PER_ARTICLE]
             stats["facts"] += len(c["facts"])
     for c in chosen:
         texts.pop(c["id"], None)                # 본문은 여기서 모두 버린다
 
 
 # ---------- ⑤ 사건 ----------
-
-def num_key(n):
-    """값과 단위를 붙여 띄어쓰기 · 쉼표를 뺀다. '1조 달러' · '1조달러' · ('1조', '달러')를 같은 숫자로 본다."""
-    return re.sub(r"[\s,]", "", f"{n['value']}{n['unit']}")
-
 
 # ---------- 서로 다른 출처 세기 ----------
 # 같은 기사를 받아 실은 언론사를 두 곳으로 세면 '두 곳 이상' 확인이 무너진다 (11-19: 파이낸셜뉴스가 뉴시스 기사를 그대로 실음).
@@ -1573,6 +1567,46 @@ def _ahead(when, published):
     return when > day[:len(when)]
 
 
+def round_agree(nums):
+    """12-20: 이름 · 종류가 같고 반올림 차이뿐인 두 값(636억1천만 · 636억1300만달러)은 덜 자세한 값에 자세한 값의 출처도 더한다.
+    두 출처가 모두 뒷받침하는 것은 덜 자세한 값이다 — 자세한 값은 제 출처만 그대로 둔다(글에 쓸 숫자는 덜 자세한 값)."""
+    ds = list(nums.values())
+    for a in ds:
+        for b in ds:
+            if a is b or re.sub(r"\s", "", a["name"] or "") != re.sub(r"\s", "", b["name"] or "") or a["kind"] != b["kind"]:
+                continue
+            if num_key(a) != num_key(b) and number_style.round_same(a, b):
+                va, vb = number_style.amount(a)[0], number_style.amount(b)[0]
+                if number_style._last_place(va) > number_style._last_place(vb):   # a 가 덜 자세함
+                    a["src"] |= b["src"]
+                    a["outlets"] |= b["outlets"]
+
+
+LUMP_TITLE = re.compile(r"소식\s*$|기타\s?사실|기타\s?소식")   # 모음 사건 제목 ('… 등 주요 IT 기업 소식' · '기타 사실 목록'). 시황 '동향' · '현황'은 아님
+LUMP_SUBJECTS = 3
+
+
+def split_lump(group, fidx, stats):
+    """12-23: 모델이 서로 다른 회사 소식을 한 사건으로 모은 것('… 外' 단신 모음 기사 · 답이 막힌 회차의 '기타 사실 목록')을
+    주체마다 한 사건으로 나눈다. 제목이 모음 꼴이고 주체가 셋 이상일 때만 — 그렇게 묶인 사건은 thread 열쇠에 여러 회사가
+    들어가, 다음 회차에 제대로 갈라져도 같은 thread 로 이어졌다(SK바이오팜 thread 에 딥노이드 허가). → 사건 묶음 목록."""
+    title, cat, same_facts, scheduled, surprise = group
+    if not LUMP_TITLE.search(title or ""):
+        return [group]
+    subj = lambda x: re.sub(r"[^0-9A-Za-z가-힣]", "", fidx[x][1].get("subject") or fidx[x][1].get("who") or "")[:12] or x
+    parts = {}
+    for g in same_facts:
+        for x in g:
+            parts.setdefault(subj(x), {}).setdefault(id(g), []).append(x)
+    if len(parts) < LUMP_SUBJECTS:
+        return [group]
+    stats["lumpSplit"] = stats.get("lumpSplit", 0) + 1
+    stats["lumpSplitEvents"] = stats.get("lumpSplitEvents", 0) + len(parts)
+    log(f"   모음 사건 나눔: '{(title or '')[:40]}' 사실 {sum(len(g) for g in same_facts)}개 → 주체마다 {len(parts)}개")
+    return [(fidx[next(iter(gs.values()))[0]][1]["what"][:120], fidx[next(iter(gs.values()))[0]][1]["cat"], list(gs.values()), False, 0)
+            for gs in parts.values()]
+
+
 def build_events(arts, stats, same=None):
     """arts: [{id, no, url, title, publishedAt, facts}] → 사건 목록.
     확인 수(sourceCount)는 언론사 수가 아니라 독립 출처 수다 (source_ids). 숫자 일치도 독립 출처 두 곳 이상이어야 한다."""
@@ -1604,8 +1638,10 @@ def build_events(arts, stats, same=None):
     for fid in fidx:                                         # 모델이 빠뜨린 사실은 혼자 한 사건
         if fid not in used:
             groups.append((fidx[fid][1]["what"][:120], fidx[fid][1]["cat"], [[fid]], False, 0))
+    groups = [p for g in groups for p in split_lump(g, fidx, stats)]   # 12-23: '주요 기업 소식' · '기타 사실 목록' 모음 사건 나누기
     events = []
     stats["sameSplit"] = stats["sameSplitRows"] = 0
+    art_in = Counter(i for _, _, sf, _, _ in groups for i in {fidx[x][0]["id"] for g in sf for x in g})   # 기사 → 갈라져 든 사건 수
     for title, cat, same_facts, scheduled, surprise in groups:
         title = famous_plain(title)                          # 36절 R53: 사건 제목도 이름만
         ids = [x for g in same_facts for x in g]
@@ -1639,6 +1675,7 @@ def build_events(arts, stats, same=None):
                                         "outlets": set(), "src": set()})
                 d["outlets"].add(a["no"])
                 d["src"].add(src[a["id"]])
+        round_agree(nums)
         numbers = [dict({k: v for k, v in d.items() if k != "src"}, outlets=sorted(d["outlets"]),
                         sources=len(d["src"]), agreed=len(d["src"]) >= 2) for d in nums.values()]
         source_count = len(set(src.values()))
@@ -1650,6 +1687,9 @@ def build_events(arts, stats, same=None):
         names = Counter(famous_plain(a["event"]) for a in art_list if a.get("event"))   # 36절 R53: 12-02 전 기사 이름도
         hay = title + " " + " ".join(fidx[x][1].get("what", "") for x in ids) + " " + " ".join(a.get("title", "") for a in art_list)
         fit = [n for n, _ in names.most_common() if US or subject_fits(hay, n)]   # 12-18: 주체가 이 사건 사실에 없는 이름은 안 씀
+        if fit and not US and all(art_in[a["id"]] >= 2 for a in art_list):   # 12-23: 여러 사건으로 갈라진 기사('… 外' 단신 모음)만으로
+            own = title + " " + " ".join(fidx[x][1].get("what", "") for x in ids)   # 된 사건은 기사 제목을 빼고 사실만으로 본다 —
+            fit = [n for n in fit if subject_fits(own, n)]                    # 딥노이드 사실에 'SK바이오팜 …' 이름이 붙던 것
         head = names.most_common(1)[0][0] if names else ""
         if head and not fit:
             stats["eventNameReplaced"] = stats.get("eventNameReplaced", 0) + 1

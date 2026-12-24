@@ -12,8 +12,8 @@ import hashlib
 import os
 import re
 from collections import Counter, OrderedDict
-from datetime import timedelta
 
+import common
 import llm
 
 BATCH = 40
@@ -282,24 +282,12 @@ def _cache_get(db, keys):
 
 
 def _cache_put(db, rows, now):
-    if db is None or not rows:
-        return
-    items = list(rows.items())
-    for s in range(0, len(items), 400):
-        batch = db.batch()
-        for k, r in items[s:s + 400]:
-            batch.set(db.collection("material_map").document(hashlib.sha1(k.encode()).hexdigest()[:24]),
-                      dict(r, key=k, at=now))
-        batch.commit()
+    common.cache_put(db, "material_map", [(hashlib.sha1(k.encode()).hexdigest()[:24], dict(r, key=k, at=now))
+                                          for k, r in rows.items()])
 
 
 def prune(db, now):
-    from google.cloud.firestore_v1.base_query import FieldFilter
-    old = list(db.collection("material_map").where(filter=FieldFilter("at", "<", now - timedelta(days=CACHE_DAYS)))
-               .select(["at"]).stream())
-    for d in old:
-        d.reference.delete()
-    return len(old)
+    return common.cache_prune(db, "material_map", now, CACHE_DAYS)
 
 
 def norm(s):

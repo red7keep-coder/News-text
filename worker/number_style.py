@@ -9,6 +9,7 @@ AI 글 프롬프트에 넣는 규칙 문장(RULE_KO · RULE_EN)과, 글이 나�
 """
 import re
 import sys
+from decimal import Decimal, ROUND_HALF_UP
 
 RULE_KO = ("- 수를 세는 말은 아라비아 숫자 + 단위로 쓴다: `3번` · `2곳` · `5개` · `3가지` · `2명` · `3개월` · `3거래일` · `2번째`. "
            "`세 번` · `두 곳` · `석 달` · `사흘` · `셋` · `둘째` 같은 한글 수사와 `3회` 는 쓰지 않는다(`한 번` · `한 달` · `둘 다` 는 그대로).")
@@ -81,3 +82,77 @@ if __name__ == "__main__":
     print(out)
     for w in what:
         print("  ·", w)
+
+
+# 12-20: 같은 값을 다른 꼴로 쓴 숫자('1877000000000원' · '1조8770억원' · '1조 8,770억 원', '12만6200' · '126,200')를 값으로 견준다.
+# 숫자 조각만 견주면 '1' · '8,770'이 재료에 없다고 걸렸다(12-20 한국 글 5편).
+KO_AMT = re.compile(r"\d[\d,]*(?:\.\d+)?(?:\s?[조억만천백]+\s?\d[\d,]*(?:\.\d+)?)*(?:\s?[조억만천백]+)?")
+KO_BIG = (("조", 10 ** 12), ("억", 10 ** 8), ("만", 10 ** 4))
+
+
+def _small(x):
+    """'7천800' · '8천' · '6200' · '' → Decimal (만 아래 자리)."""
+    m = re.fullmatch(r"(?:(\d+(?:\.\d+)?)?천)?(?:(\d+(?:\.\d+)?)?백)?(\d+(?:\.\d+)?)?", x)
+    if not m:
+        return None
+    th, hu, rest = m.groups()
+    v = Decimal(0)
+    if "천" in x:
+        v += Decimal(th or 1) * 1000
+    if "백" in x:
+        v += Decimal(hu or 1) * 100
+    return v + Decimal(rest or 0)
+
+
+def ko_value(s):
+    """'1조 8,770억' · '12만6200' · '5억8천만' · '10660억' → 값(Decimal). 못 읽으면 None."""
+    s = re.sub(r"[\s,]", "", s or "")
+    if not s or not re.fullmatch(r"[\d.조억만천백]+", s):
+        return None
+    total = 0
+    for big, mul in KO_BIG:
+        if big in s:
+            part, s = s.split(big, 1)
+            v = _small(part) if part else 1
+            if v is None:
+                return None
+            total += v * mul
+    v = _small(s) if s else 0
+    return None if v is None else total + v
+
+
+def amount(n):
+    """숫자 칸 {value, unit} → (값, 남은 단위) — 단위 앞 조 · 억 · 만('억원')은 값에 넣는다. 못 읽으면 None."""
+    unit = (n.get("unit") or "").strip()
+    lead = re.match(r"([조억만천백]+)", unit)
+    v = ko_value(str(n.get("value") or "") + (lead.group(1) if lead else ""))
+    if v is None:
+        return None
+    return v, re.sub(r"\s", "", unit[lead.end():] if lead else unit)
+
+
+ROUND_REL = Decimal("0.05")   # 반올림으로 볼 차이 한도 (5%) — 덜 자세한 값이 유효숫자 두 자리 이상일 때만 (4000억 ≠ 4300억 · 100 ≠ 101)
+
+
+def _last_place(v):
+    """값의 마지막 0 아닌 자리 (636억1천만 → 10^7, 366.3 → 0.1)."""
+    t = v.normalize().as_tuple()
+    return Decimal(1).scaleb(t.exponent)
+
+
+def round_same(a, b):
+    """두 숫자 칸이 반올림 차이뿐인가: 단위가 같고, 자세한 값을 덜 자세한 값의 자리로 반올림하면 같고, 덜 자세한 값이 유효숫자 두 자리 이상.
+    12-20: 마이크론 매출 '636억1천만' · '636억1300만'달러를 값이 엇갈린다고 보아 실적 사실이 모두 글에서 빠졌다."""
+    x, y = amount(a), amount(b)
+    if not x or not y or x[1] != y[1] or x[0] == 0 or y[0] == 0:
+        return x is not None and x == y
+    (va, _), (vb, _) = x, y
+    if va == vb:
+        return True
+    if abs(va - vb) > ROUND_REL * max(abs(va), abs(vb)):
+        return False
+    coarse, fine = (va, vb) if _last_place(va) >= _last_place(vb) else (vb, va)
+    if len(coarse.normalize().as_tuple().digits) < 2:
+        return False
+    place = _last_place(coarse)
+    return (fine / place).quantize(Decimal(1), rounding=ROUND_HALF_UP) * place == coarse

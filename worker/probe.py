@@ -10,12 +10,9 @@ import os
 from datetime import datetime, timezone
 
 import net
+from common import log
 
 ARTICLES = 3            # 언론사마다 받아 볼 기사 수
-
-
-def log(msg):
-    print(msg, flush=True)
 
 
 def probe_outlet(o):

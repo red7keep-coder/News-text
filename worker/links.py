@@ -9,15 +9,13 @@ facts 사건 .post = 그 사건으로 쓴 글의 slug — 같은 실행 글 + �
 """
 from datetime import timedelta
 
+from common import event_key
+
 POST_HOURS = 36
 
 
 def event_name(ev):
     return ev.get("event") or ev.get("title") or ""
-
-
-def event_key(ev):
-    return sorted({s.get("url") for s in ev.get("sources", []) if s.get("url")})
 
 
 def recent_posts(db, blog_db, now, hours=POST_HOURS, coll="posts"):

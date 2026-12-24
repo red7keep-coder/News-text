@@ -106,8 +106,48 @@ def for_line(line):
     return []
 
 
-def block(line, has_steps=False, hold=False, stage=""):
-    """프롬프트에 넣을 질문 줄. 번호 순서 = 글에서 답하는 순서. stage = 사슬 단계(74절, 사슬이 아니면 '')."""
+# 88절: 사슬 안 다음 세부 단계(chains.PHASES 순서) · 사슬을 넘어 흔히 오는 일(88-2 표, 블로그 답 88-3 R138).
+# 글 질문에만 쓴다 — 사슬 잇기에는 안 씀(74-2 의 6번). 재료에 없으면 쓰지 않으므로 '예'로만 넣고,
+# 숫자가 든 이름('3상' · '2심')은 넣지 않는다(재료에 없는 숫자는 글 검사가 막아 고쳐 쓰기만 늘어남).
+PHASE_ORDER = {
+    "K13": ["전임상", "임상 신청(IND)", "1상", "2상", "3상", "결과 발표", "허가 신청", "허가", "출시"],
+    "M1": ["개발 착수", "시제품", "시험", "공개", "사전 판매", "출시"],
+    "K12": ["투자 결정", "착공", "준공", "시험 가동", "양산"],
+    "M3": ["MOU", "공동 개발", "시험 공급", "본계약", "상용화"],
+    "K6": ["제기", "1심", "2심", "3심", "확정"],
+}
+NEXT_CHAIN = {               # 88-2 표: (사슬, 이 세부 단계들 또는 이 stage 에서) → 흔히 다음에 오는 일
+    "K13": ({"허가", "출시"}, {"끝"}, "출시 · 판매"),
+    "K12": ({"준공", "시험 가동", "양산"}, {"끝"}, "공급 계약"),
+    "M3": ({"MOU", "공동 개발"}, {"시작", "진행"}, "본계약 · 출시"),
+}
+NEXT_Q = "재료에 다음 절차(예: {hint})가 적혀 있으면 무엇이고 언제인가 — 재료에 없으면 쓰지 않음"
+
+
+def next_hint(chain="", stage="", phase=""):
+    """다음에 올 일의 이름들 (질문의 '예'). 끊김 · 모르는 사슬이면 ''."""
+    if not chain or stage == "끊김":
+        return ""
+    out = []
+    order = PHASE_ORDER.get(chain) or []
+    phases, stages, then = NEXT_CHAIN.get(chain, (set(), set(), ""))
+    then = then if then and (phase in phases or not phase and stage in stages) else ""
+    if phase in order:                                    # 끝 뒤에도 세부 단계가 있음(허가 → 출시 · 준공 → 양산)
+        out += [x for x in order[order.index(phase) + 1:order.index(phase) + 2]
+                if not any(ch.isdigit() for ch in x) and x not in then]
+    if then:
+        out.append(then)
+    return " · ".join(dict.fromkeys(out))
+
+
+def block(line, has_steps=False, hold=False, stage="", chain="", phase=""):
+    """프롬프트에 넣을 질문 줄. 번호 순서 = 글에서 답하는 순서. stage = 사슬 단계(74절, 사슬이 아니면 ''),
+    chain · phase = 사슬 번호 · 세부 단계(88절) — 다음에 올 일을 '예'로 든 질문을 '다음 절차 · 남은 일' 질문 자리에 넣음."""
     own = STAGE_Q[stage] if stage in ("끝", "끊김") else STAGE_Q.get(stage, []) + (for_line(line) or [SIZE_Q])
+    hint = next_hint(chain, stage, phase)
+    if hint:
+        nq = NEXT_Q.format(hint=hint)
+        at = next((i for i, q in enumerate(own) if "다음 절차" in q or "남은 일" in q or "다음 일정" in q), None)
+        own = own[:at] + [nq] + own[at + 1:] if at is not None else own + [nq]
     qs = COMMON[:1] + (([STEPS_Q] if has_steps else []) + ([HOLD_Q] if hold else []) + own + COMMON[1:])
     return "\n".join(f"{i}. {q}" for i, q in enumerate(dict.fromkeys(qs), 1))
