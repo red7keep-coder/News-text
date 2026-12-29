@@ -183,8 +183,19 @@ def _fix_josa(prev, right):
     return right
 
 
+ORG_MARK = "\ue000"       # 소속 이름 자리 표시 (글에 나오지 않는 글자)
+
+
 def _drop_name(text, name, who):
-    """한 문장에서 이름을 뺀다. 앞뒤에 직함 · 소속이 있으면 이름만 지우고, 없으면 소속 직함으로 바꾼다. 못 고치면 None."""
+    """한 문장에서 이름을 뺀다. 앞뒤에 직함 · 소속이 있으면 이름만 지우고, 없으면 소속 직함으로 바꾼다. 못 고치면 None.
+    소속 이름 속에 사람 이름이 든 경우('존리' · '존리의투자학교')는 소속을 가려 두고 찾는다 — 넣은 소속에서 이름이 또 걸려
+    끝없이 돌았다(12-26 ~ 12-27 회차 넷이 90분 넘어 취소됨)."""
+    org0 = who["org"]
+    if org0 and name in org0:
+        who = dict(who, org=ORG_MARK, title=who["title"].replace(org0, ORG_MARK))
+        text = text.replace(org0, ORG_MARK)
+    if name in who["title"]:                                  # 직함에도 이름이 들어 있으면 바꿔 쓸 말이 없다
+        return None
     while name in text:
         i = text.index(name)
         left, right = text[:i].rstrip(), text[i + len(name):]
@@ -200,10 +211,10 @@ def _drop_name(text, name, who):
                 r = who["title"] or r
             if not r:
                 return None
-            text = (left + " " if left else "") + r + _fix_josa(r[-1], right)
+            text = (left + " " if left else "") + r + _fix_josa(r.replace(ORG_MARK, org0)[-1], right)
         else:
             return None
-    return re.sub(r"\s{2,}", " ", text).strip()
+    return re.sub(r"\s{2,}", " ", text.replace(ORG_MARK, org0)).strip()
 
 
 def _full_foreign(text, p):
