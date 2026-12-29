@@ -397,9 +397,33 @@ def _ask_key(row):
     return "s" + hashlib.sha1((_norm(row.get("event", "")) + "|" + "|".join(f.get("what", "") for f in row.get("facts") or [])).encode()).hexdigest()[:10]
 
 
-def _key_strict(a, b):
-    """종목 코드가 없는 사슬(정책 · 비상장)은 열쇠가 둘 다 있고 맞을 때만 같은 일."""
-    return bool(a and b) and _key_ok(a, b)
+# 대상 칸의 흔한 말 — 이것만 겹치면 같은 일이 아님('손해배상소송' · '특허소송' · '개정안', 12-29)
+COMMON_OBJ_RX = re.compile(r"손해배상|특허|침해|청구|소송|재판|판결|고소|고발|수사|조사|제재|과징금|일부|개정|제정|의결|통과|발의|에관한|법률안?|법안"
+                           r"|공급|수주|계약|체결|업무협약|협약|제휴|협력|지분|인수|합병|매각|투자|유상증자|신제품|서비스|정책|규제|안$|법$")
+
+
+def _own_obj(key):
+    """열쇠의 대상에서 흔한 말을 뺀 나머지 (한 글자만 남으면 '')."""
+    s = COMMON_OBJ_RX.sub("", key.split(":", 1)[1])
+    return s if len(s) >= 2 else ""
+
+
+def _key_strict(a, b, event, ch):
+    """종목 코드가 없는 사슬(정책 · 비상장)이 같은 일인가: 열쇠가 둘 다 있고 맞아야 하고, 거기에
+    ① 사건 이름이 거의 같거나(0.6) ② 주체가 같고, 대상이 흔한 말을 빼고도 겹치거나 사건 이름이 겹치거나(0.3)
+    ③ 주체가 다르면 대상이 흔한 말을 빼고도 겹치고 사건 이름도 겹칠 때만."""
+    if not (a and b) or not _key_ok(a, b):
+        return False
+    sim = max((_ev_sim(event, e) for e in ch.get("events") or []), default=0)
+    if sim >= 0.6:
+        return True
+    oa, ob = _own_obj(a), _own_obj(b)
+    x, y = _bigrams(oa), _bigrams(ob)
+    own = bool(oa and ob) and len(x & y) / min(len(x), len(y)) >= 0.5
+    sa, sb = a.split(":", 1)[0], b.split(":", 1)[0]
+    if sa and sb and (sa in sb or sb in sa):
+        return own or sim >= 0.3
+    return own and sim >= 0.3
 
 
 BIG_DEAL_RX = re.compile(r"본계약")
@@ -547,7 +571,7 @@ def link(rows, events_facts, open_, now_iso, seen=None, pending=None):
                                 "why": "다음 회차에 단계를 다시 읽으니 이미 적은 단계의 다시 실림", "at": now_iso})
         cs = chain.split("|")
         pool = [ch for ch in open_.values() if set(ch["chain"].split("|")) & set(cs) and ch.get("code", "") == code
-                and (code or thread and thread in ch.get("threads", []) or _key_strict(key, ch.get("key", "")))]
+                and (code or thread and thread in ch.get("threads", []) or _key_strict(key, ch.get("key", ""), row.get("event", ""), ch))]
         same_thread = [ch for ch in pool if thread and thread in ch.get("threads", [])]
         hit = []
         if same_thread:                                   # 같은 thread 로 이미 본 사슬 — 다시 실림이거나 다음 단계
