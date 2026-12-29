@@ -30,6 +30,8 @@ JOBS = [
     ("미국 글", ["../News-text-doc/us-post/render.py", "--mock"]),
     # 86절 고친 글 — 같은 사건을 지금 코드(main)와 고친 코드(write-fix-1220)로 써서 나란히. 표본은 News-text-doc/write-fix/mock
     ("고친 글", ["../News-text-doc/write-fix/render.py", "--mock"]),
+    # 새 재료로 쓴 글 시험(12-29 07시 회차 · Haiku) — 표본은 News-text-doc/write-fix/mock-1229
+    ("새 재료 글 12-29", ["../News-text-doc/write-fix/render.py", "--mock", "--set=1229"]),
 ]
 
 
