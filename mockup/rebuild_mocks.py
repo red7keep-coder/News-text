@@ -32,6 +32,18 @@ JOBS = [
     ("고친 글", ["../News-text-doc/write-fix/render.py", "--mock"]),
     # 새 재료로 쓴 글 시험(12-29 07시 회차 · Haiku) — 표본은 News-text-doc/write-fix/mock-1229
     ("새 재료 글 12-29", ["../News-text-doc/write-fix/render.py", "--mock", "--set=1229"]),
+    # 사실 뽑기 시험 — 같은 19사건을 운영 사실(Gemini 라이트) 대 Haiku 가 다시 뽑은 사실로 써서 나란히. 표본은 News-text-doc/haiku-facts/mock
+    ("사실 뽑기 시험", ["../News-text-doc/haiku-facts/render.py", "--mock"]),
+    # 글 길이 · 품질 고침(12-29, 브랜치 write-quality) — 같은 기사 64건을 고치기 전 · 뒤로, 모두 Haiku. 표본은 News-text-doc/write-quality/mock
+    ("글 길이 고침", ["../News-text-doc/write-quality/render.py", "--mock"]),
+    # 새 기사 시험(12-30) — 고칠 때 안 쓴 12-28 · 12-29 저녁 기사 52건, 모두 Haiku. 표본은 News-text-doc/write-quality/mock-new
+    ("새 기사 시험 12-30", ["../News-text-doc/write-quality/render_new.py", "--mock"]),
+    # 흠 셋 고침(12-30) — 날짜 · 핵심 사실 · 요약, 고치기 전 / 뒤 나란히, 모두 Haiku. 표본은 News-text-doc/write-fix3/mock
+    ("흠 셋 고침", ["../News-text-doc/write-fix3/render.py", "--mock"]),
+    # 작은 제목 줄이기 · 요약 겹침(12-30) — 표본 2편 전 / 뒤, Haiku 초안. 표본은 News-text-doc/write-heads/mock
+    ("작은 제목 · 요약", ["../News-text-doc/write-heads/render.py", "--mock"]),
+    # Gemini 라이트가 쓴 글(12-30) — Haiku 글과 나란히. 표본은 News-text-doc/write-gemini/mock
+    ("Gemini 글", ["../News-text-doc/write-gemini/render.py", "--mock"]),
 ]
 
 
