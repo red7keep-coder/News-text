@@ -1,7 +1,9 @@
-"""여러 모듈이 같이 쓰는 작은 함수. 다른 worker 모듈을 불러오지 않는다 (어디서든 불러 쓸 수 있게)."""
+"""여러 모듈이 같이 쓰는 작은 함수. 다른 worker 모듈은 숫자 표기(number_style, 아무것도 안 불러옴)만 불러온다 (어디서든 불러 쓸 수 있게)."""
 import html
 import re
 from datetime import timedelta
+
+import number_style
 
 
 def log(msg):
@@ -17,7 +19,11 @@ def clean_title(t):
 
 
 def num_key(n):
-    """값과 단위를 붙여 띄어쓰기 · 쉼표를 뺀다. '1조 달러' · '1조달러' · ('1조', '달러')를 같은 숫자로 본다."""
+    """값과 단위를 붙여 띄어쓰기 · 쉼표를 뺀다. '1조 달러' · '1조달러' · ('1조', '달러')를 같은 숫자로 본다.
+    12-30: 한국 큰 수는 값으로 — '3억 3,300만 원' · '3억3천300만원' · '약 3억3300만원'은 같은 숫자."""
+    a = number_style.amount(n)
+    if a:
+        return f"{a[0].normalize():f}{a[1]}"
     return re.sub(r"[\s,]", "", f"{n.get('value', '')}{n.get('unit', '')}")
 
 

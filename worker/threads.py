@@ -47,11 +47,38 @@ def _grams(s):
     return {s[i:i + 2] for i in range(len(s) - 1)} or ({s} if s else set())
 
 
+CORE_SHARE = 0.25          # 사건 사실 줄의 이만큼이 그 주체 이야기면 중심 주체
+
+
+def core_rows(ev):
+    """맞추기에 쓸 줄 = 중심 주체(사건 이름에 들었거나 줄의 1/4 이상)의 줄. 12-29: 사실을 많이 뽑자 곁가지 주체 하나('엔비디아')만 겹쳐도
+    미 의회 법안 · 인텔 구매 약정 · S&P 등급 하향이 한 사건으로 이어졌다. 줄이 넷보다 적거나 중심이 없으면 다 쓴다."""
+    rows = ev.get("facts") or []
+    if len(rows) < 4:
+        return rows
+    subj = [norm(f.get("subject")) or norm(f.get("who"))[:20] for f in rows]
+    tn = norm(ev.get("title")) + " " + norm(ev.get("event"))
+    core = {s for s in subj if len(s) >= 2 and (s in tn or subj.count(s) >= CORE_SHARE * len(rows))}
+    return [f for f, s in zip(rows, subj) if s in core] or rows
+
+
+TITLE_SAME = 0.4          # 사건 이름의 두 글자 조각이 (짧은 쪽의) 이만큼 겹치면 곁가지 줄까지 다 놓고 견준다
+
+
 def keys(ev):
+    """맞추기 열쇠 — 중심 주체의 줄(core_rows)로. full = 모든 줄의 열쇠, title = 사건 이름 조각 (relate 가 이름이 비슷할 때 씀)."""
+    core = core_rows(ev)
+    k = _keys(core)
+    k["full"] = _keys(ev.get("facts") or []) if len(core) < len(ev.get("facts") or []) else k
+    k["title"] = set().union(*[_grams(norm(w)) for w in re.findall(r"[0-9A-Za-z가-힣]+", ev.get("title") or "") if len(w) >= 2] or [set()])
+    return k
+
+
+def _keys(rows):
     """사건 → 맞추기 열쇠. subject 가 없는 옛 사실(첫 적용 전)은 who 를 주체로 쓰고 대상은 비운다 (71절 첫 7일)."""
     subj, obj, nums, codes = set(), set(), set(), set()
     old = False
-    for f in ev.get("facts") or []:
+    for f in rows:
         s = norm(f.get("subject"))
         if not s:
             old = True
@@ -63,7 +90,7 @@ def keys(ev):
             obj.add(o)
         for n in f.get("numbers") or []:
             k = num_key(n)
-            if len(re.sub(r"\D", "", k)) >= 2:         # '1%' · '3곳' 같은 흔한 한 자리 숫자는 열쇠로 안 씀
+            if len(re.sub(r"\D", "", f"{n.get('value', '')}{n.get('unit', '')}")) >= 2:         # '1%' · '3곳' 같은 흔한 한 자리 숫자는 열쇠로 안 씀
                 nums.add(k)
         for st in f.get("stocks") or []:
             if st.get("code"):
@@ -87,6 +114,15 @@ def _obj_rel(a, b):
 
 def relate(a, b):
     """두 사건의 열쇠 → None(후보 아님) · 'same' · 'diff' · 'ask'."""
+    got = _relate(a, b)
+    ta, tb = a.get("title") or set(), b.get("title") or set()
+    if got != "same" and ta and tb and len(ta & tb) / min(len(ta), len(tb)) >= TITLE_SAME:   # 코픽스 공시 · 생산자물가처럼 이름이 비슷한 일
+        full = _relate(a.get("full", a), b.get("full", b))
+        return full or got
+    return got
+
+
+def _relate(a, b):
     subj = a["subj"] & b["subj"]
     if not subj and not (a["codes"] & b["codes"]):
         return None

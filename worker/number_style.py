@@ -118,12 +118,21 @@ def ko_value(s):
                 return None
             total += v * mul
     v = _small(s) if s else 0
-    return None if v is None else total + v
+    return None if v is None else Decimal(total) + v
+
+
+VALUE_UNIT = re.compile(r"(?:약|총)?\s*(\d[\d,.\s조억만천백]*?)\s*(%p|%|원|달러|엔|위안|유로|주|건|명|대|개|가구)")
 
 
 def amount(n):
-    """숫자 칸 {value, unit} → (값, 남은 단위) — 단위 앞 조 · 억 · 만('억원')은 값에 넣는다. 못 읽으면 None."""
+    """숫자 칸 {value, unit} → (값, 남은 단위) — 단위 앞 조 · 억 · 만('억원')은 값에 넣는다. 못 읽으면 None.
+    12-30: 값 칸에 단위 · '약'까지 든 것('약 58억원' · '3억3천300만원' + '원')도 읽는다 — 못 읽어 두 곳이 쓴 과징금이 '한 곳 숫자'가 됐다.
+    '50억원대' · '100개 이상'처럼 딱 그 값이 아닌 것은 읽지 않는다."""
     unit = (n.get("unit") or "").strip()
+    own = VALUE_UNIT.fullmatch(str(n.get("value") or "").strip())
+    if own and (not unit or re.sub(r"\s", "", unit).lstrip("조억만천백") == own.group(2)):
+        v = ko_value(own.group(1))
+        return None if v is None else (v, own.group(2))
     lead = re.match(r"([조억만천백]+)", unit)
     v = ko_value(str(n.get("value") or "") + (lead.group(1) if lead else ""))
     if v is None:

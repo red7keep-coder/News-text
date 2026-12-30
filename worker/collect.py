@@ -78,7 +78,10 @@ OUTLOOK_EXTRA = 10         # 시장 전망 기사를 본문 받기에 따로 더
 LIGHT_FETCH = 20           # 가벼운 회차에 본문을 받을 기사 수 (2곳 이상 사건만, 31절 R39)
 DONE_HOURS = 36            # 이 기간에 사실을 뽑은 기사는 본문을 다시 받지 않는다 (31절 R41)
 PER_EVENT = 3              # 한 사건에서 본문을 받을 최대 언론사 수
-FACTS_PER_ARTICLE = 12     # 12-23: 8 → 12 (본문 1건에서 사실 1줄만 뽑던 것 — 글 재료가 모자랐다)
+FACTS_PER_ARTICLE = int(os.environ.get("FACTS_PER_ARTICLE", "20"))     # 12-23: 8 → 12 (본문 1건에서 사실 1줄만 뽑던 것 — 글 재료가 모자랐다)
+FACT_TWICE = os.environ.get("FACT_TWICE", "1") == "1"        # 12-29: 첫 답을 보여 주고 '여기 없는 사실 더'를 한 번 더 묻는다 (묶음마다 AI 물음 1번)
+FACT_REWRITE = os.environ.get("FACT_REWRITE", "1") == "1"    # 12-29: 기사 문장을 베낀 줄을 버리지 않고 고쳐 쓰게 한다 (12줄마다 1번)
+REWRITE_N = 12
 FACT_BATCH_N = 5           # 사실 뽑기 한 번에 넣을 기사 수
 FACT_BATCH_CHARS = 40_000  # 사실 뽑기 한 번에 넣을 본문 글자 수 (기사를 자르지 않고 묶음을 나눈다)
 
@@ -225,6 +228,7 @@ FACTS_PROMPT = """아래 기사들에서 사실만 뽑으세요. 결과는 내�
   (제품 · 사업 · 계약 상대 · 사업장 · 사고 대상 · 정책 이름 등, 예: '휴머노이드 로봇' · '온산제련소' · '이그니오 인수'). 없으면 빈 값.
 - what · who {count_rule}
 - when은 기사에 적힌 만큼만 씁니다. 연월만 있으면 YYYY-MM, 연도만 있으면 YYYY. 없는 월 · 일을 01로 채우지 마세요.
+  '2020년 12월부터 2023년 3월까지'처럼 기간에 걸친 일이면 when은 비우고 기간을 what에 그대로 적습니다(끝난 달만 when에 쓰지 마세요).
 - 숫자가 알맹이인 사실은 what에 숫자를 넣으세요. "자산총계 · 실적이 공개되었다"처럼 무엇이 나왔다는 말만 있는 문장은 쓰지 마세요.
 - 기사 하나에서 본문에 있는 사실을 빠짐없이 뽑습니다(보통 3 ~ 8개, 많으면 12개). 첫 문단의 한 가지만 뽑고 멈추지 마세요.
   독자가 물을 것마다 본문에 답이 있으면 사실 하나로 씁니다: 얼마(금액 · 수량 · 비율) · 누구와(상대 · 대상) · 언제(일정 · 기한 · 다음 절차) ·
@@ -1167,11 +1171,12 @@ def _clean_fact(f):
     }
 
 
-def fix_when(when, ts):
+def fix_when(when, ts, what=""):
     """사실 '때'의 연도가 기사 게시일과 1년 어긋난 것을 바로잡는다 (12-07: 12-05 기사의 '3일'을 2025-12-03으로 뽑음).
-    게시 연도로 바꾼 날짜가 게시일 60일 전 ~ 7일 뒤 안이고, 원래 날짜는 그 밖이면 게시 연도로. 아니면 그대로."""
+    게시 연도로 바꾼 날짜가 게시일 60일 전 ~ 7일 뒤 안이고, 원래 날짜는 그 밖이면 게시 연도로. 아니면 그대로.
+    사실이 스스로 '지난해 · 작년 · 2025년'이라고 적었으면 맞는 때다 (12-30 놀부: 12월 기사의 '지난해 말 기준' 2025-12 를 올해 12월로 바꿨다)."""
     m = re.fullmatch(r"(\d{4})-(\d{2})(?:-(\d{2}))?", when or "")
-    if not m or not ts:
+    if not m or not ts or re.search(rf"(?:지난해|작년|{m.group(1)}년)(?!\s*(?:같은|동기|동월|보다|대비))", what or ""):
         return when
     pub = datetime.fromtimestamp(ts, KST).date()
     y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3) or 1)
@@ -1185,6 +1190,75 @@ def fix_when(when, ts):
     if near(fixed) and not near(got):
         return f"{pub.year}" + when[4:]
     return when
+
+
+SAID_DAY = re.compile(r"(?<![\d~∼\-])(\d{1,2})일\)?[^.]{0,30}?(?:에 따르면|에 의하면)|(?<![\d~∼\-])(\d{1,2})일\)?[^.]{0,120}?(?:밝혔|전했|알렸|발표했|공시했)")
+DONE_DAY = re.compile(r"지난\s?(달\s?)?(\d{1,2})일(?!\s*(?:간|동안|부터|기준))")
+SAYING = re.compile(r"밝혔|발표|공시|전했|알렸|말했|설명했|공개")
+
+
+def fix_said_day(when, what, text):
+    """'28일 A사에 따르면 대법원은 지난 24일 상고를 기각했다'에서 뽑은 사실의 때가 밝힌 날(28일)이면 일이 일어난 날(24일)로 (12-30 래몽래인).
+    한 문장에 밝힌 날과 '지난 n일'이 하나씩 있고, 사실이 그 문장의 일(낱말 셋 이상 같음)이며, 밝힌 것 자체가 사실이 아닐 때만."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", when or "")
+    if not m or SAYING.search(what or "") or re.search(rf"(?<!\d){int(m.group(3))}일", what or ""):
+        return when
+    words = lambda s: {w[:2] for w in re.findall(r"[가-힣A-Za-z0-9]{2,}", s)}
+    mine = words(what)
+    for s in re.split(r"(?<=다\.)\s*|\n", text or ""):
+        done = {(bool(x.group(1)), int(x.group(2))) for x in DONE_DAY.finditer(s)}
+        if len(done) != 1:
+            continue
+        said = {int(a or b) for a, b in SAID_DAY.findall(DONE_DAY.sub(" ", s))}
+        if said != {int(m.group(3))} or len(mine & words(s)) < 3:
+            continue
+        before, d = done.pop()
+        y, mo = int(m.group(1)), int(m.group(2))
+        if before or d > int(m.group(3)):                  # '지난달 24일' · 월초에 쓴 '지난 28일'
+            y, mo = (y - 1, 12) if mo == 1 else (y, mo - 1)
+        try:
+            return date(y, mo, d).isoformat()
+        except ValueError:
+            return when
+    return when
+
+
+MONTH_AFTER = re.compile(r"(?:(?:올해|지난해|작년|지난)\s*)?(?:\d{4}년\s*)?(?<!\d)(\d{1,2})월(?:에는|에)?\s+(?=[^.]{2,40}에 이어)")
+
+
+def fix_after_month(when, what, text):
+    """'올해 4월 출시한 A에 이어 B를 선보이며'에서 4월은 앞엣것(A)의 때인데 B의 때로 뽑힌 줄 (12-30 삼성 EHS) → (때, 사실).
+    본문에 'n월 …한 A에 이어'가 있을 때만 그 달을 사실과 때에서 지운다 (B의 때는 모르므로 채우지 않음)."""
+    m = MONTH_AFTER.search(what or "")
+    if not m or not re.search(rf"(?<!\d){m.group(1)}월(?:에)?\s+(?:[^.,\s]+\s+){{0,2}}[가-힣]*(?:한|된|인|했던|였던|았던|었던)\s[^.,]{{1,40}}에 이어", text or ""):
+        return when, what
+    y = re.fullmatch(r"\d{4}-(\d{2})(?:-\d{2})?", when or "")
+    return ("" if y and int(y.group(1)) == int(m.group(1)) else when), what[:m.start()] + what[m.end():]
+
+
+SPAN = re.compile(r"(\d{4})년\s*(\d{1,2})월(?:\s*\d{1,2}일)?\s*(?:부터|[~∼\-])\s*(?:(\d{4})년\s*)?(\d{1,2})월(?:\s*\d{1,2}일)?(?:\s*까지)?")
+
+
+def fix_span_when(when, what, text):
+    """'2020년 12월부터 2023년 3월까지 288건을 요구'에서 때가 기간의 끝(2023-03)이나 처음으로 뽑혀 글이 '2023년 3월에는 288건'이 되던 줄 (12-30 다원시스) → (때, 사실).
+    본문의 한 문장에 기간이 있고 사실이 그 문장의 일(낱말 셋 이상 같음)이며 때가 그 기간의 처음 · 끝 달일 때만: 때를 비우고 기간을 본문 글자 그대로 사실에 적는다."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})(?:-\d{2})?", when or "")
+    if not m or re.search(r"부터|까지|[~∼]", what or ""):
+        return when, what
+    got = (int(m.group(1)), int(m.group(2)))
+    words = lambda s: {w[:2] for w in re.findall(r"[가-힣A-Za-z0-9]{2,}", s)}
+    mine = words(what)
+    for s in re.split(r"(?<=다\.)\s*|\n", text or ""):
+        for sp in SPAN.finditer(s):
+            y1, m1, y2, m2 = int(sp.group(1)), int(sp.group(2)), int(sp.group(3) or sp.group(1)), int(sp.group(4))
+            if got not in ((y1, m1), (y2, m2)) or (y1, m1) == (y2, m2) or len(mine & words(SPAN.sub(" ", s))) < 3:
+                continue
+            if all(re.search(rf"{y}년\s*{mo}월", what) for y, mo in ((y1, m1), (y2, m2))):    # 사실이 이미 기간을 적음 ('…에서 …사이') → 때만 비움
+                return "", what
+            span = sp.group(0) if re.search(r"까지$|[~∼\-]", sp.group(0)) else sp.group(0) + "까지"
+            day = re.search(rf"(?:{got[0]}년\s*)?(?<!\d){got[1]}월(?:\s*\d{{1,2}}일)?(?:에는|에)?", what)
+            return "", (what[:day.start()] + span + what[day.end():] if day else span + " " + what)
+    return when, what
 
 
 def num_in(value, body):
@@ -1331,6 +1405,68 @@ def write_outlooks(blog_db, run_id, items, now):
     return len(parts)
 
 
+REWRITE_PROMPT = """아래는 기사에서 뽑은 사실 줄인데, 기사 문장을 거의 그대로 옮겼습니다. 줄마다 같은 사실을 당신의 말로 새로 쓰세요.
+규칙:
+- 뜻 · 숫자 · 단위 · 이름(회사 · 제품 · 행사 · 사람) · 날짜는 그대로 둡니다. 빼거나 더하지 마세요. '2026 인베스터 데이'를 '행사'로 줄이지 않습니다.
+- 어순만 바꾸거나 낱말 한두 개만 바꾸지 말고, 문장 틀을 바꿔 한 문장(60자 안팎)으로 다시 씁니다.
+- 기사에 있던 표현을 길게(15자 넘게) 이어서 쓰지 않습니다.
+JSON만 답하세요: {{"rows":[{{"n":번호,"what":"새로 쓴 문장"}}]}}
+
+줄:
+{rows}
+"""
+
+MORE_PROMPT = """
+
+=== 이미 뽑은 사실 (기사 id마다) ===
+{got}
+
+위 기사들을 처음부터 끝까지 다시 읽고, '이미 뽑은 사실'에 없는 사실만 더 뽑으세요. 규칙 · 답 꼴은 위와 같습니다.
+- 이미 뽑은 사실을 말만 바꿔 다시 쓰지 마세요. 같은 숫자 · 같은 내용이면 넣지 않습니다.
+- 본문 뒤쪽 문단(조건 · 일정 · 이유 · 앞서 있던 일 · 상대 · 다른 숫자)에서 아직 안 뽑힌 것을 찾으세요.
+- 더 뽑을 사실이 없는 기사는 facts를 빈 배열로. 억지로 만들지 마세요. outlooks는 빈 배열로 둡니다.
+"""
+
+
+def _same_what(a, b):
+    return SequenceMatcher(None, re.sub(r"\s", "", a), re.sub(r"\s", "", b)).ratio() >= 0.8
+
+
+def kept_names(old, new, f):
+    """고쳐 쓴 문장이 숫자 · 이름을 잃지 않았나: 옛 문장의 숫자, 로마자 낱말, 주체 · 대상 · 종목 · 사람 이름이 새 문장에도 있다."""
+    flat = lambda s: re.sub(r"[\s,·]", "", s).lower()
+    o, w = flat(old), flat(new)
+    nums = lambda s: sorted(re.findall(r"\d+(?:\.\d+)?", s.replace(",", "")))
+    if nums(old) != nums(new):
+        return False
+    words = re.findall(r"[A-Za-z][A-Za-z0-9&\-]+", old) + [f.get("subject"), f.get("object")]
+    words += [s.get("name") for s in f.get("stocks") or []] + [p.get("name") for p in f.get("people") or []]
+    return all(flat(x) in w for x in words if x and flat(x) in o)
+
+
+def rewrite_copied(arts, texts, stats):
+    """베낀 줄(copied)을 새 문장으로. 새 문장도 베꼈거나 이름 · 숫자를 잃었으면 옛 줄(copied) 그대로 — 글에는 안 쓰인다."""
+    todo = [(c, f) for c in arts for f in c.get("facts") or [] if f.get("copied")]
+    for i in range(0, len(todo), REWRITE_N):
+        chunk = todo[i:i + REWRITE_N]
+        try:
+            out = llm.generate_json(REWRITE_PROMPT.format(rows="\n".join(f"{n}. {f['what']}" for n, (_, f) in enumerate(chunk, 1))), max_out=4096)
+        except llm.LLMError:
+            stats["rewriteFailed"] = stats.get("rewriteFailed", 0) + 1
+            continue
+        got = {str(r.get("n")): ko(r.get("what")).strip()[:200] for r in llm.json_rows(out, "rows") or [] if isinstance(r, dict)}
+        for n, (c, f) in enumerate(chunk, 1):
+            new = got.get(str(n))
+            if not new or copied(new, texts[c["id"]]):
+                continue
+            if not kept_names(f["what"], new, f):
+                stats["rewriteLost"] = stats.get("rewriteLost", 0) + 1
+                continue
+            f["what"] = new
+            del f["copied"]
+            stats["rewritten"] = stats.get("rewritten", 0) + 1
+
+
 def extract_facts(chosen, texts, stats):
     have = [c for c in chosen if c["id"] in texts]
     stats.update(facts=0, copiedFacts=0, factBatchesFailed=0, quotes=0, quotesUnverified=0, outlooks=0, outlooksUnverified=0)
@@ -1339,10 +1475,10 @@ def extract_facts(chosen, texts, stats):
         for c in batch:
             when = datetime.fromtimestamp(c["ts"], KST).strftime("%Y-%m-%d %H:%M") if c["ts"] else "모름"
             parts.append(f"=== id: {c['id']} | 언론사 {c['no']:02d} | 게시 {when} ===\n제목: {c['title']}\n{texts[c['id']]}")
+        prompt = ((US_FACTS_NOTE if US else "")
+                  + FACTS_PROMPT.format(cats=CAT_TEXT, count_rule=number_style.RULE_KO[2:], articles="\n\n".join(parts)))
         try:
-            out = llm.generate_json((US_FACTS_NOTE if US else "")
-                                    + FACTS_PROMPT.format(cats=CAT_TEXT, count_rule=number_style.RULE_KO[2:], articles="\n\n".join(parts)),
-                                    max_out=16384)
+            out = llm.generate_json(prompt, max_out=16384)
         except llm.LLMError:
             stats["factBatchesFailed"] += 1
             continue
@@ -1360,34 +1496,73 @@ def extract_facts(chosen, texts, stats):
             c["outlooks"] = ols
             stats["outlooks"] += len(ols)
             stats["outlooksUnverified"] += sum(1 for o in ols if not o["verified"])
-            facts = []
-            for f in got[c["id"]]:
-                f = _clean_fact(f)
-                if not f:
-                    continue
-                when = fix_when(f["when"], c.get("ts"))
-                if when != f["when"]:
-                    stats["whenFixed"] = stats.get("whenFixed", 0) + 1
-                    f["when"] = when
-                if f["quote"]:
-                    f["quote"] = check_quote(f["quote"], texts[c["id"]])
-                    stats["quotes"] += 1
-                    stats["quotesUnverified"] += not f["quote"]["verified"]
-                if US and f["numbers"]:                # 59절: 원문 숫자 대조 — 본문에 없는 숫자는 빼고, 숫자가 모두 없으면 사실을 뺀다
-                    ok = [n for n in f["numbers"] if num_in(n["value"], texts[c["id"]])]
-                    stats["numsUnverified"] = stats.get("numsUnverified", 0) + len(f["numbers"]) - len(ok)
-                    if not ok:
-                        stats["factsNumDropped"] = stats.get("factsNumDropped", 0) + 1
-                        continue
-                    f["numbers"] = ok
-                if copied(f["what"], texts[c["id"]]):
-                    f["copied"] = True          # 기사 문장과 겹침. 글에 쓰지 않는다 (받는 쪽이 거름)
-                    stats["copiedFacts"] += 1
-                facts.append(f)
-            c["facts"] = facts[:FACTS_PER_ARTICLE]
+            c["facts"] = take_facts(c, got[c["id"]], texts, stats)
+        if FACT_TWICE:
+            more_facts([c for c in batch if c["id"] in got], prompt, texts, stats)
+    if FACT_REWRITE:
+        rewrite_copied(have, texts, stats)
+    for c in have:
+        if "facts" in c:                       # 한도에 걸리면 글에 못 쓰는 베낀 줄부터 뺀다
+            c["facts"] = sorted(c["facts"], key=lambda f: bool(f.get("copied")))[:FACTS_PER_ARTICLE]
             stats["facts"] += len(c["facts"])
+            stats["copiedFacts"] += sum(1 for f in c["facts"] if f.get("copied"))
     for c in chosen:
         texts.pop(c["id"], None)                # 본문은 여기서 모두 버린다
+
+
+def more_facts(batch, prompt, texts, stats):
+    """같은 묶음에 '여기 없는 사실 더'. 못 받으면 첫 답만 쓴다."""
+    lines = "\n".join(f"[{c['id']}]\n" + ("\n".join("- " + f["what"] for f in c["facts"]) or "- (없음)") for c in batch)
+    try:
+        out = llm.generate_json(prompt + MORE_PROMPT.format(got=lines), max_out=16384)
+    except llm.LLMError:
+        stats["moreFailed"] = stats.get("moreFailed", 0) + 1
+        return
+    rows = {str(r.get("id")): r.get("facts") or [] for r in llm.json_rows(out, "articles") or [] if isinstance(r, dict)}
+    for c in batch:
+        new = [f for f in take_facts(c, rows.get(c["id"], []), texts, stats) if not any(_same_what(f["what"], g["what"]) for g in c["facts"])]
+        c["facts"] += new
+        stats["moreFacts"] = stats.get("moreFacts", 0) + len(new)
+
+
+def take_facts(c, rows, texts, stats):
+    """AI 답의 사실 줄 → 정리 · 때 · 발언 · 숫자 · 베낌 확인을 마친 줄."""
+    facts = []
+    for f in rows:
+        f = _clean_fact(f)
+        if not f:
+            continue
+        when = fix_when(f["when"], c.get("ts"), f["what"])
+        if when != f["when"]:
+            stats["whenFixed"] = stats.get("whenFixed", 0) + 1
+            f["when"] = when
+        when = fix_said_day(f["when"], f["what"], texts[c["id"]])
+        if when != f["when"]:
+            stats["whenSaid"] = stats.get("whenSaid", 0) + 1
+            f["when"] = when
+        when, what = fix_after_month(f["when"], f["what"], texts[c["id"]])
+        if what != f["what"]:
+            stats["whenAfter"] = stats.get("whenAfter", 0) + 1
+            f["when"], f["what"] = when, what
+        when, what = fix_span_when(f["when"], f["what"], texts[c["id"]])
+        if what != f["what"]:
+            stats["whenSpan"] = stats.get("whenSpan", 0) + 1
+            f["when"], f["what"] = when, what
+        if f["quote"]:
+            f["quote"] = check_quote(f["quote"], texts[c["id"]])
+            stats["quotes"] += 1
+            stats["quotesUnverified"] += not f["quote"]["verified"]
+        if US and f["numbers"]:                # 59절: 원문 숫자 대조 — 본문에 없는 숫자는 빼고, 숫자가 모두 없으면 사실을 뺀다
+            ok = [n for n in f["numbers"] if num_in(n["value"], texts[c["id"]])]
+            stats["numsUnverified"] = stats.get("numsUnverified", 0) + len(f["numbers"]) - len(ok)
+            if not ok:
+                stats["factsNumDropped"] = stats.get("factsNumDropped", 0) + 1
+                continue
+            f["numbers"] = ok
+        if copied(f["what"], texts[c["id"]]):
+            f["copied"] = True          # 기사 문장과 겹침. 글에 쓰지 않는다 (받는 쪽이 거름)
+        facts.append(f)
+    return facts
 
 
 # ---------- ⑤ 사건 ----------
@@ -1607,6 +1782,48 @@ def split_lump(group, fidx, stats):
             for gs in parts.values()]
 
 
+def _cover(title, text):
+    """사건 이름의 두 글자 조각 가운데 text 에도 있는 비율."""
+    g = lambda s: {w[i:i + 2] for w in re.findall(r"[0-9A-Za-z가-힣]+", (s or "").lower()) for i in range(len(w) - 1)}
+    t = g(title)
+    return len(t & g(text)) / len(t) if t else 1.0
+
+
+TOPIC_COVER = 0.25
+
+
+def split_topics(group, fidx, stats):
+    """12-29: 한 사건에 통째로 섞인 다른 회사 기사(미 의회 반도체 법안 사건에 든 '인텔 AI 칩 구매 약정' 기사 둘)를 그 회사 사건으로 뗀다.
+    떼는 기사 = 사실의 절반 넘게 한 주체 이야기이고, 그 주체가 사건 이름에 없고, 기사 제목 · 그 주체의 어느 사실도 사건 이름과 거의 안 겹침.
+    사건 이름에 맞는 기사가 하나라도 남을 때만. → 사건 묶음 목록."""
+    title, cat, same_facts, scheduled, surprise = group
+    rows = {}
+    for g in same_facts:
+        for x in g:
+            rows.setdefault(fidx[x][0]["id"], []).append(x)
+    if len(rows) < 2:
+        return [group]
+    flat, off, on = threads.norm(title), {}, 0
+    for aid, xs in rows.items():
+        c = Counter(threads.norm(fidx[x][1].get("subject")) for x in xs)
+        sj, n = c.most_common(1)[0]
+        near = max([_cover(title, fidx[x][1]["what"]) for x in xs] + [_cover(title, clean_title(fidx[xs[0]][0].get("title") or ""))])
+        if len(sj) >= 2 and len(xs) >= 3 and n * 2 > len(xs) and sj not in flat and near < TOPIC_COVER:
+            off[aid] = sj
+        else:
+            on += near >= TOPIC_COVER
+    if not off or not on:
+        return [group]
+    out = [(title, cat, [k for k in ([x for x in g if fidx[x][0]["id"] not in off] for g in same_facts) if k], scheduled, surprise)]
+    for sj in dict.fromkeys(off.values()):
+        gs = [k for k in ([x for x in g if off.get(fidx[x][0]["id"]) == sj] for g in same_facts) if k]
+        first = fidx[gs[0][0]][1]
+        out.append((first["what"][:120], first["cat"], gs, False, 0))
+    stats["topicSplit"] = stats.get("topicSplit", 0) + len(out) - 1
+    log(f"   다른 일 떼어 냄: '{(title or '')[:40]}' 에서 기사 {len(off)}건 → 사건 {len(out) - 1}개")
+    return out
+
+
 def build_events(arts, stats, same=None):
     """arts: [{id, no, url, title, publishedAt, facts}] → 사건 목록.
     확인 수(sourceCount)는 언론사 수가 아니라 독립 출처 수다 (source_ids). 숫자 일치도 독립 출처 두 곳 이상이어야 한다."""
@@ -1639,6 +1856,7 @@ def build_events(arts, stats, same=None):
         if fid not in used:
             groups.append((fidx[fid][1]["what"][:120], fidx[fid][1]["cat"], [[fid]], False, 0))
     groups = [p for g in groups for p in split_lump(g, fidx, stats)]   # 12-23: '주요 기업 소식' · '기타 사실 목록' 모음 사건 나누기
+    groups = [p for g in groups for p in split_topics(g, fidx, stats)]
     events = []
     stats["sameSplit"] = stats["sameSplitRows"] = 0
     art_in = Counter(i for _, _, sf, _, _ in groups for i in {fidx[x][0]["id"] for g in sf for x in g})   # 기사 → 갈라져 든 사건 수
