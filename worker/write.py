@@ -1952,10 +1952,21 @@ def _same_fact(a, b):
     na, nb = _fact_vals(a), _fact_vals(b)
     if na and nb:
         return na <= nb or nb <= na
-    return SequenceMatcher(None, threads.norm(a.get("what")), threads.norm(b.get("what"))).ratio() >= SAME_FACT_RATIO
+    ratio = SequenceMatcher(None, threads.norm(a.get("what")), threads.norm(b.get("what"))).ratio()
+    if bool(na) != bool(nb) and ratio < ONE_NUM_RATIO and _last_act(a) != _last_act(b):   # 12-31 테슬라: '공학 분석 단계로 격상'이 '370만 대로 확대' · '34건 접수'에 먹혀 재료에서 사라졌다
+        return False
+    return ratio >= SAME_FACT_RATIO
 
 
 SAME_FACT_RATIO = 0.5
+ONE_NUM_RATIO = 0.65      # 한쪽 줄에만 숫자가 있으면 이만큼 닮거나 마지막 동작이 같아야 같은 사실
+SAID_TAIL = re.compile(r"다고\s*(?:밝혔|발표했|말했|전했|설명했)다$")
+
+
+def _last_act(f):
+    """문장 끝 동작의 앞 두 글자 ('… 단계로 격상했다' → 격상). '접수했다고 밝혔다'는 접수."""
+    w = SAID_TAIL.sub("다", (f.get("what") or "").strip().rstrip(".").strip()).split()
+    return w[-1][:2] if w else ""
 
 
 def _fact_vals(f):
