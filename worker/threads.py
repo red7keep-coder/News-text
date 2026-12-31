@@ -112,10 +112,19 @@ def _obj_rel(a, b):
     return "same" if best >= OBJ_SAME else "part" if any_gram else "none"
 
 
+TITLE_NEAR = 0.5          # 대상이 하나도 안 겹치고 같은 숫자가 하나뿐이면 사건 이름도 이만큼은 겹쳐야 같은 일
+
+
+def _one_num(a, b):
+    return bool(a["obj"] and b["obj"]) and len(a["nums"] & b["nums"]) == 1 and _obj_rel(a["obj"], b["obj"]) == "none"
+
+
 def relate(a, b):
     """두 사건의 열쇠 → None(후보 아님) · 'same' · 'diff' · 'ask'."""
     got = _relate(a, b)
     ta, tb = a.get("title") or set(), b.get("title") or set()
+    if got == "same" and ta and tb and _one_num(a, b) and len(ta & tb) / min(len(ta), len(tb)) < TITLE_NEAR:
+        got = "ask"                                         # 12-31: 슈퍼마이크로 밀반출 = 자사주 매입(200억 달러) · 셀트리온 허가 = 비만약(39%) — 우연히 같은 숫자 하나로 이어졌다
     if got != "same" and ta and tb and len(ta & tb) / min(len(ta), len(tb)) >= TITLE_SAME:   # 코픽스 공시 · 생산자물가처럼 이름이 비슷한 일
         full = _relate(a.get("full", a), b.get("full", b))
         return full or got
@@ -273,7 +282,7 @@ def assign(events, past, today, showable):
     groups = {}
     for i in order:
         groups.setdefault(find(i), []).append(i)
-    out = []
+    out, used = [], set()
     for g in groups.values():
         g.sort(key=order.index)                         # 큰 사건 먼저
         th = next((link[i] for i in g if link[i]), None)
@@ -283,6 +292,9 @@ def assign(events, past, today, showable):
         else:
             first = today
             th = new_id(events[g[0]], today)
+            if th in used:                              # 12-31: 한 기사 묶음에서 갈린 사건은 묶음 이름(event)이 같아 번호도 같았다 → 글쓰기에서 도로 합쳐짐
+                th = new_id(dict(events[g[0]], event=f"{events[g[0]].get('event') or ''}|{events[g[0]].get('title') or ''}"), today)
+            used.add(th)
         for i in g:
             events[i]["thread"], events[i]["firstSeen"] = th, first
         stats["merged"] += len(g) - 1
